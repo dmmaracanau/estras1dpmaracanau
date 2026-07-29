@@ -1,0 +1,6 @@
+{
+  "name": "Escalas de Extra OIP",
+  "description": "Sistema de gestão e escala de vagas extras para policiais OIP com integração em tempo real via Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

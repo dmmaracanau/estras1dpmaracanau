@@ -1,0 +1,155 @@
+@import "tailwindcss";
+
+@layer utilities {
+  /* Scrollbar customizável e integrado ao tema escuro */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: rgba(15, 23, 42, 0.6);
+    border-radius: 8px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(99, 102, 241, 0.4);
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.05);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(129, 140, 248, 0.7);
+  }
+
+  /* Support for Firefox */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(99, 102, 241, 0.4) rgba(15, 23, 42, 0.6);
+  }
+
+  .calendar-grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+
+  .save-pulse {
+    animation: pulseSave 1.2s infinite;
+    outline: 2px solid rgba(99, 102, 241, 0.3);
+  }
+
+  @keyframes pulseSave {
+    0% {
+      box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.6);
+      transform: translateY(0);
+    }
+    50% {
+      box-shadow: 0 0 12px 6px rgba(99, 102, 241, 0.2);
+      transform: translateY(-1px);
+    }
+    100% {
+      box-shadow: 0 0 0 0 rgba(99, 102, 241, 0);
+      transform: translateY(0);
+    }
+  }
+
+  /* Textura vermelha com cortes de linha diagonais para dias passados */
+  .past-day {
+    background-image: repeating-linear-gradient(
+      45deg,
+      rgba(239, 68, 68, 0.12) 0px,
+      rgba(239, 68, 68, 0.12) 1px,
+      transparent 1px,
+      transparent 8px
+    ) !important;
+    background-color: rgba(20, 15, 20, 0.9) !important;
+    border-color: rgba(239, 68, 68, 0.25) !important;
+  }
+
+  .eq-A { color: #60a5fa; }
+  .eq-B { color: #fbbf24; }
+  .eq-C { color: #f87171; }
+  .eq-D { color: #34d399; }
+
+  .selected-officer {
+    border: 1px solid #6366f1;
+    background-color: #312e81 !important;
+  }
+
+  .highlight-day {
+    border: 2px solid #fbbf24 !important;
+    box-shadow: 0 0 10px rgba(251, 191, 36, 0.3);
+  }
+
+  .empty-day {
+    opacity: 0.4;
+  }
+
+  /* Borda vermelha piscante para OIP que ultrapassa 48h (2ª Etapa de Escolhas) */
+  @keyframes pulseBorderRed {
+    0%, 100% {
+      border-color: #ef4444;
+      box-shadow: 0 0 10px rgba(239, 68, 68, 0.75);
+    }
+    50% {
+      border-color: rgba(239, 68, 68, 0.25);
+      box-shadow: 0 0 2px rgba(239, 68, 68, 0.15);
+    }
+  }
+
+  .pulse-red-border {
+    border: 2px solid #ef4444 !important;
+    animation: pulseBorderRed 1.4s ease-in-out infinite;
+  }
+
+  /* Borda vermelha com luz oscilante para bloqueio de vagas */
+  @keyframes pulseGlowRed {
+    0%, 100% {
+      box-shadow: inset 0 0 35px rgba(239, 68, 68, 0.9), 0 0 25px rgba(239, 68, 68, 0.8);
+      border-color: #ef4444;
+    }
+    50% {
+      box-shadow: inset 0 0 12px rgba(185, 28, 28, 0.35), 0 0 8px rgba(185, 28, 28, 0.25);
+      border-color: rgba(220, 38, 38, 0.45);
+    }
+  }
+
+  .blocked-hours-border {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    pointer-events: none;
+    z-index: 99999;
+    border: 6px solid #ef4444;
+    animation: pulseGlowRed 1.6s ease-in-out infinite;
+  }
+
+  /* Animações de Bottom Sheet Mobile */
+  @keyframes slideUpSheet {
+    from {
+      transform: translateY(100%);
+      opacity: 0;
+    }
+    to {
+      transform: translateY(0);
+      opacity: 1;
+    }
+  }
+
+  .animate-slide-up {
+    animation: slideUpSheet 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  @keyframes fadeInModal {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  .animate-fade-in {
+    animation: fadeInModal 0.2s ease-out forwards;
+  }
+
+  /* Padding seguro para barra inferior mobile */
+  .pb-safe-bottom {
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
+}
