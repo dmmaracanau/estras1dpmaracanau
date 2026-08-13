@@ -3,6 +3,8 @@ export type UserRole = 'admin' | 'officer';
 export interface UserProfile {
   uid: string;
   name: string;
+  fullName?: string;
+  matriculaCpf?: string;
   email: string;
   role: UserRole;
   createdAt: number;

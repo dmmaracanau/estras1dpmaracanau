@@ -20,9 +20,10 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const touchStartY = useRef<number | null>(null);
 
-  // Lock body scroll when mobile sheet is open
+  // Lock body scroll when mobile sheet is open (only on mobile screen widths)
   useEffect(() => {
-    if (isOpen) {
+    const isMobileScreen = typeof window !== 'undefined' && window.innerWidth < 768;
+    if (isOpen && isMobileScreen) {
       document.body.style.overflow = 'hidden';
       setDragY(0);
       setIsDragging(false);
@@ -107,7 +108,7 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
         </div>
 
         {/* Scrollable Sheet Content */}
-        <div className="p-4 overflow-y-auto flex-grow space-y-4 pb-12">
+        <div className="p-4 overflow-y-auto custom-scrollbar flex-grow space-y-4 pb-12">
           {children}
         </div>
       </div>

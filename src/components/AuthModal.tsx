@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, ShieldCheck, Mail, Lock, ShieldAlert, KeyRound, User } from 'lucide-react';
+import { X, ShieldCheck, Mail, Lock, ShieldAlert, KeyRound, User, CreditCard } from 'lucide-react';
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
@@ -9,6 +9,7 @@ import {
 import { ref, set, get } from 'firebase/database';
 import { auth, db, googleProvider } from '../firebase';
 import { UserProfile, UserRole } from '../types';
+import { formatMatriculaCpf } from '../utils/formatters';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -29,6 +30,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 }) => {
   const [mode, setMode] = useState<'login' | 'register' | 'forgot'>(initialMode);
   const [name, setName] = useState('');
+  const [fullNameInput, setFullNameInput] = useState('');
+  const [matriculaCpfInput, setMatriculaCpfInput] = useState('');
   const [identifier, setIdentifier] = useState(''); // Email or simple Name for login
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -71,10 +74,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       if (!formattedName) {
         throw new Error('Informe seu nome simples (ex: Maria).');
       }
-      const normalizedEmail = email.trim().toLowerCase();
+      let normalizedEmail = email.trim().toLowerCase();
       if (!normalizedEmail) {
         throw new Error('Informe um endereço de e-mail válido.');
       }
+      if (!normalizedEmail.includes('@')) {
+        normalizedEmail = `${normalizedEmail}@pc.ce.gov.br`;
+      } else if (normalizedEmail.endsWith('@')) {
+        normalizedEmail = `${normalizedEmail}pc.ce.gov.br`;
+      }
+      normalizedEmail = normalizedEmail.replace(/@+/g, '@');
       if (!password || password.length < 4) {
         throw new Error('A senha deve ter no mínimo 4 dígitos.');
       }
@@ -87,6 +96,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const userProfile: UserProfile = {
         uid,
         name: formattedName,
+        fullName: fullNameInput.trim() || formattedName,
+        matriculaCpf: matriculaCpfInput.trim() || undefined,
         email: normalizedEmail,
         role,
         createdAt: Date.now(),
@@ -364,13 +375,46 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
 
             <div>
+              <label className="block text-xs font-bold text-slate-400 mb-1">
+                Nome Completo
+              </label>
+              <div className="relative">
+                <User className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: Maria da Silva de Oliveira"
+                  value={fullNameInput}
+                  onChange={(e) => setFullNameInput(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder-slate-600 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-400 mb-1">
+                Matrícula ou CPF <span className="text-slate-500 font-normal">(Opcional)</span>
+              </label>
+              <div className="relative">
+                <CreditCard className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                <input
+                  type="text"
+                  placeholder="Matrícula (XXX.XXX-X-X) ou CPF (XXX.XXX.XXX-XX)"
+                  value={matriculaCpfInput}
+                  onChange={(e) => setMatriculaCpfInput(formatMatriculaCpf(e.target.value))}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder-slate-600 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition"
+                />
+              </div>
+            </div>
+
+            <div>
               <label className="block text-xs font-bold text-slate-400 mb-1">E-mail</label>
               <div className="relative">
                 <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
                 <input
                   type="email"
                   required
-                  placeholder="Ex: maria@gmail.com"
+                  placeholder="Ex: maria@pc.ce.gov.br"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder-slate-600 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition"

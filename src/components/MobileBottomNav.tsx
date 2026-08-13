@@ -1,5 +1,6 @@
 import React from 'react';
 import { Calendar, Users, ClipboardList, MoreHorizontal } from 'lucide-react';
+import { triggerHaptic } from '../utils/haptics';
 
 interface MobileBottomNavProps {
   activeSheet: 'none' | 'officers' | 'dayDetails' | 'menu';
@@ -18,11 +19,16 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 }) => {
   const formattedDate = selectedDate ? selectedDate.split('-').slice(1).reverse().join('/') : '';
 
+  const handleTabClick = (tab: 'none' | 'officers' | 'dayDetails' | 'menu') => {
+    triggerHaptic(15);
+    onSelectTab(tab);
+  };
+
   return (
     <div className="fixed bottom-0 left-0 right-0 z-40 md:hidden bg-slate-950/90 backdrop-blur-xl border-t border-slate-800/90 px-2 py-2 pb-safe-bottom shadow-2xl flex items-center justify-around">
       {/* Tab 1: Calendário */}
       <button
-        onClick={() => onSelectTab('none')}
+        onClick={() => handleTabClick('none')}
         className={`flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl transition touch-manipulation active:scale-95 ${
           activeSheet === 'none'
             ? 'text-indigo-400 font-extrabold bg-indigo-950/60 ring-1 ring-indigo-500/40 shadow-md'
@@ -35,7 +41,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
       {/* Tab 2: Efetivo / OIPs */}
       <button
-        onClick={() => onSelectTab('officers')}
+        onClick={() => handleTabClick('officers')}
         className={`flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl transition relative touch-manipulation active:scale-95 ${
           activeSheet === 'officers'
             ? 'text-indigo-400 font-extrabold bg-indigo-950/60 ring-1 ring-indigo-500/40 shadow-md'
@@ -55,7 +61,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
       {/* Tab 3: Vagas do Dia */}
       <button
-        onClick={() => onSelectTab('dayDetails')}
+        onClick={() => handleTabClick('dayDetails')}
         className={`flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl transition relative touch-manipulation active:scale-95 ${
           activeSheet === 'dayDetails'
             ? 'text-indigo-400 font-extrabold bg-indigo-950/60 ring-1 ring-indigo-500/40 shadow-md'
@@ -77,7 +83,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
       {/* Tab 4: Mais / Opções */}
       <button
-        onClick={() => onSelectTab('menu')}
+        onClick={() => handleTabClick('menu')}
         className={`flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl transition touch-manipulation active:scale-95 ${
           activeSheet === 'menu'
             ? 'text-indigo-400 font-extrabold bg-indigo-950/60 ring-1 ring-indigo-500/40 shadow-md'

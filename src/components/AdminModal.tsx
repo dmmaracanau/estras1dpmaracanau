@@ -18,11 +18,15 @@ import {
   Lock,
   Globe,
   AlertCircle,
+  CreditCard,
+  GitMerge,
 } from 'lucide-react';
-import { ref, onValue, update, remove, set } from 'firebase/database';
+import { ref, onValue, update, remove, set, get } from 'firebase/database';
 import { db } from '../firebase';
 import { UserProfile, Shift } from '../types';
 import { formatDateToISO } from '../utils/dateUtils';
+import { formatMatriculaCpf, generateEmailFromFullName } from '../utils/formatters';
+import { findDuplicateUsers, mergeUsersAtomically } from '../utils/userMergeService';
 
 interface AdminModalProps {
   isOpen: boolean;
@@ -50,9 +54,17 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [showBatchDomainModal, setShowBatchDomainModal] = useState(false);
   const [batchNewDomain, setBatchNewDomain] = useState('@pc.ce.gov.br');
 
+  // Merge Users State
+  const [showMergeModal, setShowMergeModal] = useState(false);
+  const [primaryUid, setPrimaryUid] = useState<string>('');
+  const [secondaryUid, setSecondaryUid] = useState<string>('');
+  const [isMerging, setIsMerging] = useState(false);
+
   // Edit Single User State
   const [editingUid, setEditingUid] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
+  const [editFullName, setEditFullName] = useState('');
+  const [editMatriculaCpf, setEditMatriculaCpf] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editRole, setEditRole] = useState<'admin' | 'officer'>('officer');
   const [editPassword, setEditPassword] = useState('');
@@ -61,9 +73,14 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [pwdUserUid, setPwdUserUid] = useState<string | null>(null);
   const [newPassword, setNewPassword] = useState('');
 
+  // Delete Confirmation State
+  const [userToDelete, setUserToDelete] = useState<UserProfile | null>(null);
+  const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
+  const [isDeletingUser, setIsDeletingUser] = useState(false);
+
   // Batch User Creation State
   const [rawUserNamesInput, setRawUserNamesInput] = useState('');
-  const [batchDefaultDomain, setBatchDefaultDomain] = useState('@pm.ce.gov.br');
+  const [batchDefaultDomain, setBatchDefaultDomain] = useState('@pc.ce.gov.br');
   const [batchUserRole, setBatchUserRole] = useState<'officer' | 'admin'>('officer');
   const [batchDefaultPassword, setBatchDefaultPassword] = useState('1234');
   const [batchUserStatusMsg, setBatchUserStatusMsg] = useState('');
@@ -76,6 +93,17 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [batchMotivo, setBatchMotivo] = useState('Escala Extra OIP');
   const [batchSpotsCount, setBatchSpotsCount] = useState<number>(1);
   const [batchStatusMsg, setBatchStatusMsg] = useState('');
+
+  // Single User Creation State
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [newFullName, setNewFullName] = useState('');
+  const [newMatriculaCpf, setNewMatriculaCpf] = useState('');
+  const [newDisplayName, setNewDisplayName] = useState('');
+  const [newEmail, setNewEmail] = useState('');
+  const [newRole, setNewRole] = useState<'officer' | 'admin'>('officer');
+  const [newUserPassword, setNewUserPassword] = useState('1234');
+  const [isAutoEmail, setIsAutoEmail] = useState(true);
+  const [isCreatingUser, setIsCreatingUser] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -96,12 +124,20 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Filtered Users
-  const filteredUsers = usersList.filter(
-    (u) =>
-      u.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      u.email.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  // Filtered & Alphabetically Sorted Users
+  const filteredUsers = usersList
+    .filter(
+      (u) =>
+        u.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        u.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (u.matriculaCpf && u.matriculaCpf.toLowerCase().includes(searchQuery.toLowerCase())) ||
+        (u.fullName && u.fullName.toLowerCase().includes(searchQuery.toLowerCase()))
+    )
+    .sort((a, b) => {
+      const nameA = (a.fullName || a.name || '').trim();
+      const nameB = (b.fullName || b.name || '').trim();
+      return nameA.localeCompare(nameB, 'pt-BR', { sensitivity: 'base' });
+    });
 
   // Toggle selection
   const toggleSelectUser = (uid: string) => {
@@ -171,7 +207,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     if (selectedUids.length === 0) return;
     const cleanDomain = batchNewDomain.trim().toLowerCase();
     if (!cleanDomain || !cleanDomain.includes('.')) {
-      onShowToast('Informe um domínio de e-mail válido (ex: @pm.ce.gov.br).', 'error');
+      onShowToast('Informe um domínio de e-mail válido (ex: @pc.ce.gov.br).', 'error');
       return;
     }
 
@@ -199,9 +235,14 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     }
   };
 
-  const handleBulkDelete = async () => {
+  const handleBulkDelete = () => {
     if (selectedUids.length === 0) return;
-    if (!window.confirm(`Tem certeza que deseja remover ${selectedUids.length} usuário(s) selecionado(s)?`)) return;
+    setShowBulkDeleteConfirm(true);
+  };
+
+  const confirmBulkDelete = async () => {
+    if (selectedUids.length === 0) return;
+    setIsDeletingUser(true);
 
     const updates: Record<string, any> = {};
     selectedUids.forEach((uid) => {
@@ -210,11 +251,62 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
     try {
       await update(ref(db), updates);
-      onShowToast(`${selectedUids.length} usuário(s) removido(s) com sucesso.`, 'info');
+      onShowToast(`${selectedUids.length} usuário(s) removido(s) do banco de dados com sucesso.`, 'info');
       setSelectedUids([]);
+      setShowBulkDeleteConfirm(false);
     } catch (err) {
       console.error('Error bulk deleting users:', err);
-      onShowToast('Erro ao remover usuários em lote.', 'error');
+      onShowToast('Erro ao remover usuários em lote do banco de dados.', 'error');
+    } finally {
+      setIsDeletingUser(false);
+    }
+  };
+
+  // Helper to detect potential duplicate user pairs
+  const getDuplicateSuggestions = () => {
+    return findDuplicateUsers(usersList).map((pair) => ({
+      userA: pair.primaryUser,
+      userB: pair.secondaryUser,
+      reason: pair.reason,
+    }));
+  };
+
+  // Unify / Merge two users and relink all shifts
+  const handleMergeUsers = async () => {
+    if (!primaryUid || !secondaryUid) {
+      onShowToast('Selecione a conta principal (que permanecerá) e a conta duplicada (a ser removida).', 'error');
+      return;
+    }
+    if (primaryUid === secondaryUid) {
+      onShowToast('A conta principal e a conta duplicada devem ser diferentes.', 'error');
+      return;
+    }
+
+    const primaryUser = usersList.find((u) => u.uid === primaryUid);
+    const secondaryUser = usersList.find((u) => u.uid === secondaryUid);
+
+    if (!primaryUser || !secondaryUser) {
+      onShowToast('Um dos usuários selecionados não foi encontrado.', 'error');
+      return;
+    }
+
+    setIsMerging(true);
+
+    try {
+      const result = await mergeUsersAtomically(primaryUid, secondaryUid, usersList);
+
+      onShowToast(result.message, 'success');
+
+      setShowMergeModal(false);
+      setPrimaryUid('');
+      setSecondaryUid('');
+      setSelectedUids([]);
+      onShiftsUpdated();
+    } catch (err: any) {
+      console.error('Erro ao unificar usuários:', err);
+      onShowToast(err.message || 'Erro ao unificar cadastros. Tente novamente.', 'error');
+    } finally {
+      setIsMerging(false);
     }
   };
 
@@ -222,6 +314,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const startEditUser = (user: UserProfile) => {
     setEditingUid(user.uid);
     setEditName(user.name);
+    setEditFullName(user.fullName || user.name);
+    setEditMatriculaCpf(user.matriculaCpf || '');
     setEditEmail(user.email);
     setEditRole(user.role);
     setEditPassword(user.customPasswordOverride || '');
@@ -236,14 +330,18 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     const cleanWord = rawName.split(' ')[0];
     const formattedName = cleanWord.charAt(0).toUpperCase() + cleanWord.slice(1).toLowerCase();
 
-    const cleanEmail = editEmail.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      onShowToast('Informe um e-mail válido.', 'error');
-      return;
+    let cleanEmail = editEmail.trim().toLowerCase();
+    if (!cleanEmail.includes('@')) {
+      cleanEmail = `${cleanEmail}@pc.ce.gov.br`;
+    } else if (cleanEmail.endsWith('@')) {
+      cleanEmail = `${cleanEmail}pc.ce.gov.br`;
     }
+    cleanEmail = cleanEmail.replace(/@+/g, '@');
 
     const updates: Record<string, any> = {
       name: formattedName,
+      fullName: editFullName.trim() || formattedName,
+      matriculaCpf: editMatriculaCpf.trim(),
       email: cleanEmail,
       role: editRole,
       updatedAt: Date.now(),
@@ -283,14 +381,103 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     }
   };
 
-  const handleDeleteUser = async (uid: string, name: string) => {
-    if (!window.confirm(`Tem certeza que deseja remover o usuário "${name}" do sistema?`)) return;
+  const handleDeleteUser = (user: UserProfile) => {
+    setUserToDelete(user);
+  };
+
+  const confirmDeleteUser = async () => {
+    if (!userToDelete) return;
+    setIsDeletingUser(true);
+    const targetUid = userToDelete.uid;
+    const targetName = userToDelete.fullName || userToDelete.name;
+
     try {
-      await remove(ref(db, `users/${uid}`));
-      onShowToast(`Usuário ${name} removido com sucesso.`, 'info');
+      await remove(ref(db, `users/${targetUid}`));
+      setSelectedUids((prev) => prev.filter((id) => id !== targetUid));
+      onShowToast(`Usuário "${targetName}" excluído do banco de dados com sucesso.`, 'info');
+      setUserToDelete(null);
     } catch (err) {
-      console.error('Error deleting user:', err);
-      onShowToast('Erro ao remover usuário.', 'error');
+      console.error('Error deleting user from DB:', err);
+      onShowToast('Erro ao remover usuário do banco de dados.', 'error');
+    } finally {
+      setIsDeletingUser(false);
+    }
+  };
+
+  // Single User Creation Handlers
+  const handleNewFullNameChange = (val: string) => {
+    setNewFullName(val);
+
+    const firstName = val.trim().split(' ')[0] || '';
+    const formattedFirstName = firstName ? firstName.charAt(0).toUpperCase() + firstName.slice(1).toLowerCase() : '';
+
+    if (!newDisplayName || newDisplayName === formattedFirstName.slice(0, newDisplayName.length)) {
+      setNewDisplayName(formattedFirstName);
+    }
+
+    if (isAutoEmail) {
+      const autoEmail = generateEmailFromFullName(val, batchDefaultDomain);
+      setNewEmail(autoEmail);
+    }
+  };
+
+  const handleNewEmailChange = (val: string) => {
+    setNewEmail(val);
+    setIsAutoEmail(false);
+  };
+
+  const handleRegenerateAutoEmail = () => {
+    const autoEmail = generateEmailFromFullName(newFullName, batchDefaultDomain);
+    setNewEmail(autoEmail);
+    setIsAutoEmail(true);
+  };
+
+  const handleCreateSingleUser = async () => {
+    if (!newFullName.trim()) {
+      onShowToast('Digite o nome completo do usuário.', 'error');
+      return;
+    }
+    if (!newEmail.trim() || !newEmail.includes('@')) {
+      onShowToast('Digite um e-mail válido.', 'error');
+      return;
+    }
+
+    setIsCreatingUser(true);
+    try {
+      const generatedUid = `usr-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
+      const firstName = newFullName.trim().split(' ')[0] || 'Policial';
+      const displayName = newDisplayName.trim() || (firstName.charAt(0).toUpperCase() + firstName.slice(1).toLowerCase());
+
+      const newUser: UserProfile = {
+        uid: generatedUid,
+        name: displayName,
+        fullName: newFullName.trim(),
+        matriculaCpf: newMatriculaCpf.trim(),
+        email: newEmail.trim().toLowerCase(),
+        role: newRole,
+        createdAt: Date.now(),
+        customPasswordOverride: newUserPassword.trim() || '1234',
+      };
+
+      await update(ref(db, `users/${generatedUid}`), newUser);
+
+      const msg = `Usuário ${displayName} (${newEmail}) cadastrado com sucesso!`;
+      onShowToast(msg, 'success');
+
+      // Reset form
+      setNewFullName('');
+      setNewMatriculaCpf('');
+      setNewDisplayName('');
+      setNewEmail('');
+      setNewRole('officer');
+      setNewUserPassword('1234');
+      setIsAutoEmail(true);
+      setShowCreateForm(false);
+    } catch (err) {
+      console.error('Error creating user:', err);
+      onShowToast('Erro ao cadastrar usuário no Firebase.', 'error');
+    } finally {
+      setIsCreatingUser(false);
     }
   };
 
@@ -301,14 +488,24 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
     let extractedName = '';
     let extractedEmail = '';
+    let extractedMatricula = '';
 
-    // Check comma or tab separation: "Carlos Silva, carlos@pm.ce.gov.br"
+    // Check comma or tab separation: "Carlos Silva, 12345678, carlos@pc.ce.gov.br"
     if (trimmed.includes(',')) {
-      const parts = trimmed.split(',');
-      extractedName = parts[0].trim();
-      extractedEmail = parts[1].trim();
+      const parts = trimmed.split(',').map((p) => p.trim());
+      extractedName = parts[0];
+      if (parts.length >= 3) {
+        extractedMatricula = parts[1];
+        extractedEmail = parts[2];
+      } else if (parts.length === 2) {
+        if (parts[1].includes('@')) {
+          extractedEmail = parts[1];
+        } else {
+          extractedMatricula = parts[1];
+        }
+      }
     } else if (trimmed.includes('<') && trimmed.includes('>')) {
-      // Format "Carlos Silva <carlos@pm.ce.gov.br>"
+      // Format "Carlos Silva <carlos@pc.ce.gov.br>"
       const namePart = trimmed.substring(0, trimmed.indexOf('<')).trim();
       const emailPart = trimmed.substring(trimmed.indexOf('<') + 1, trimmed.indexOf('>')).trim();
       extractedName = namePart;
@@ -319,24 +516,35 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       extractedEmail = parts.find((p) => p.includes('@')) || '';
       extractedName = parts.filter((p) => !p.includes('@')).join(' ').trim();
     } else {
-      // Just name, auto-generate email using defaultDomain
+      // Just name
       extractedName = trimmed;
     }
 
     const firstWord = extractedName.split(' ')[0] || 'Policial';
     const formattedName = firstWord.charAt(0).toUpperCase() + firstWord.slice(1).toLowerCase();
+    const fullDisplayName = extractedName.trim() || formattedName;
 
-    const domainToUse = defaultDomain.startsWith('@') ? defaultDomain : `@${defaultDomain}`;
+    let finalEmail = extractedEmail.trim().toLowerCase();
 
-    if (!extractedEmail || !extractedEmail.includes('@')) {
-      const cleanUsername = formattedName.toLowerCase().replace(/[^a-z0-9]/g, '');
-      extractedEmail = `${cleanUsername}${domainToUse}`;
+    if (!finalEmail) {
+      finalEmail = generateEmailFromFullName(extractedName, defaultDomain);
+    } else {
+      let domainToUse = defaultDomain.trim();
+      if (!domainToUse.startsWith('@')) domainToUse = `@${domainToUse}`;
+      if (finalEmail.endsWith('@')) {
+        finalEmail = `${finalEmail}${domainToUse.replace(/^@/, '')}`;
+      } else if (!finalEmail.includes('@')) {
+        finalEmail = `${finalEmail}${domainToUse}`;
+      }
+      finalEmail = finalEmail.replace(/@+/g, '@');
     }
 
     return {
       rawInput: trimmed,
       formattedName,
-      email: extractedEmail.toLowerCase(),
+      fullName: fullDisplayName,
+      matriculaCpf: extractedMatricula ? formatMatriculaCpf(extractedMatricula) : '',
+      email: finalEmail.toLowerCase(),
     };
   };
 
@@ -363,6 +571,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       const newUser: UserProfile = {
         uid: generatedUid,
         name: usr.formattedName,
+        fullName: usr.fullName,
+        matriculaCpf: usr.matriculaCpf || '',
         email: usr.email,
         role: batchUserRole,
         createdAt: Date.now(),
@@ -372,6 +582,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       updates[`users/${generatedUid}`] = newUser;
       createdCount++;
     });
+
 
     try {
       await update(ref(db), updates);
@@ -458,7 +669,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
             </div>
             <div>
               <h2 className="text-xl font-bold text-white flex items-center gap-2">
-                Painel do Administrador PMCE
+                Painel do Administrador PCCE
                 <span className="text-xs font-black bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded">
                   Gestão Total
                 </span>
@@ -518,6 +729,38 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         {/* Tab 1: Registered Users & Full Editing */}
         {activeTab === 'users' && (
           <div className="flex-grow flex flex-col min-h-0 space-y-3">
+            {/* Automatic Duplicate Users Detection Alert Banner */}
+            {(() => {
+              const duplicates = getDuplicateSuggestions();
+              if (duplicates.length > 0) {
+                return (
+                  <div className="p-3 bg-purple-950/80 border-2 border-purple-500/60 rounded-xl flex items-center justify-between gap-3 shadow-lg shadow-purple-950/50 animate-pulse shrink-0">
+                    <div className="flex items-center gap-2.5">
+                      <div className="p-2 bg-purple-900/80 rounded-lg text-purple-300">
+                        <GitMerge className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <span className="text-xs font-black text-purple-200 block">
+                          🚨 {duplicates.length} PAR(ES) DE USUÁRIOS DUPLICADOS DETECTADOS NO BANCO!
+                        </span>
+                        <span className="text-[11px] text-purple-300">
+                          Existem cadastros com nome, e-mail ou CPF/Matrícula idênticos. Clique para mesclar sem perder plantões.
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => setShowMergeModal(true)}
+                      className="px-3.5 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-lg text-xs font-extrabold shrink-0 flex items-center gap-1.5 shadow-md shadow-purple-600/40"
+                    >
+                      <GitMerge className="w-4 h-4" />
+                      <span>Unificar Agora</span>
+                    </button>
+                  </div>
+                );
+              }
+              return null;
+            })()}
+
             {/* Search and Bulk Controls Bar */}
             <div className="flex flex-col sm:flex-row gap-2 items-center justify-between bg-slate-950 p-3 rounded-xl border border-slate-800 shrink-0">
               <div className="relative w-full sm:w-80">
@@ -547,8 +790,39 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                   </span>
                 </button>
 
+                <button
+                  onClick={() => setShowCreateForm(!showCreateForm)}
+                  className="text-xs text-emerald-300 hover:text-white flex items-center gap-1.5 px-3 py-1.5 bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-500/50 rounded-lg font-black transition shadow-sm"
+                >
+                  <UserPlus className="w-4 h-4 text-emerald-400" />
+                  <span>{showCreateForm ? 'Ocultar Novo' : '+ Novo Usuário'}</span>
+                </button>
+
+                <button
+                  onClick={() => setShowMergeModal(true)}
+                  className="text-xs text-purple-300 hover:text-white flex items-center gap-1.5 px-3 py-1.5 bg-purple-950/60 hover:bg-purple-900/80 border border-purple-500/40 rounded-lg font-bold transition shadow-sm"
+                  title="Mesclar e unificar usuários duplicados"
+                >
+                  <GitMerge className="w-4 h-4 text-purple-400" />
+                  <span>Unificar Cadastros</span>
+                </button>
+
                 {selectedUids.length > 0 && (
                   <div className="flex items-center gap-1.5 flex-wrap">
+                    {selectedUids.length === 2 && (
+                      <button
+                        onClick={() => {
+                          setPrimaryUid(selectedUids[0]);
+                          setSecondaryUid(selectedUids[1]);
+                          setShowMergeModal(true);
+                        }}
+                        className="px-2.5 py-1.5 bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border border-purple-500/40 rounded-lg text-xs font-bold flex items-center gap-1 transition"
+                      >
+                        <GitMerge className="w-3.5 h-3.5" />
+                        <span>Mesclar 2 Selecionados</span>
+                      </button>
+                    )}
+
                     <button
                       onClick={() => handleBulkChangeRole('admin')}
                       className="px-2.5 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 rounded-lg text-xs font-bold transition"
@@ -591,6 +865,156 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 )}
               </div>
             </div>
+
+            {/* Single User Creation Card */}
+            {showCreateForm && (
+              <div className="p-4 bg-slate-950 border border-emerald-500/40 rounded-xl space-y-3.5 animate-fade-in shrink-0 shadow-xl">
+                <div className="flex justify-between items-center pb-2 border-b border-slate-800">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 bg-emerald-900/60 rounded-lg text-emerald-400">
+                      <UserPlus className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <span className="text-xs font-black text-emerald-300 block">
+                        Cadastrar Novo Policial / Servidor
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        O e-mail é gerado automaticamente com o Primeiro + Último nome conforme você digita.
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => setShowCreateForm(false)}
+                    className="text-slate-400 hover:text-white text-xs font-bold px-2 py-1 rounded hover:bg-slate-800"
+                  >
+                    Fechar
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {/* 1. Nome Completo */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      1. Nome Completo <span className="text-rose-400">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: João Carlos da Silva"
+                      value={newFullName}
+                      onChange={(e) => handleNewFullNameChange(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  {/* 2. Matrícula / CPF */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      2. Matrícula ou CPF
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: 123.456-7-X ou 123.456.789-00"
+                      value={newMatriculaCpf}
+                      onChange={(e) => setNewMatriculaCpf(formatMatriculaCpf(e.target.value))}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white outline-none focus:border-emerald-500 font-mono"
+                    />
+                  </div>
+
+                  {/* 3. Nome de Exibição / Cargo */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      3. Nome Exibição / Guerra
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: IPC Silva, OIP Junior ou João"
+                      value={newDisplayName}
+                      onChange={(e) => setNewDisplayName(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  {/* 4. E-mail com Auto-complete */}
+                  <div className="sm:col-span-2 lg:col-span-1">
+                    <div className="flex justify-between items-center mb-1">
+                      <label className="text-[11px] font-bold text-slate-300">
+                        4. E-mail <span className="text-rose-400">*</span>
+                      </label>
+                      {isAutoEmail && newEmail && (
+                        <span className="text-[10px] font-extrabold text-emerald-400 bg-emerald-950/80 px-1.5 py-0.5 rounded border border-emerald-800/50 flex items-center gap-1">
+                          <span>⚡ Auto-completado</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <input
+                        type="email"
+                        placeholder="Ex: joao.silva@pc.ce.gov.br"
+                        value={newEmail}
+                        onChange={(e) => handleNewEmailChange(e.target.value)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-emerald-300 outline-none focus:border-emerald-500 font-mono pr-16"
+                      />
+                      {!isAutoEmail && (
+                        <button
+                          type="button"
+                          onClick={handleRegenerateAutoEmail}
+                          className="absolute right-1 top-1 text-[10px] font-bold text-slate-400 hover:text-emerald-300 bg-slate-800 hover:bg-slate-700 px-2 py-1 rounded"
+                          title="Restaurar e-mail automático baseado no Primeiro + Último nome"
+                        >
+                          Auto
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 5. Função */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      5. Função / Perfil
+                    </label>
+                    <select
+                      value={newRole}
+                      onChange={(e) => setNewRole(e.target.value as 'officer' | 'admin')}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white outline-none focus:border-emerald-500"
+                    >
+                      <option value="officer">OIP (Seleção de Vagas)</option>
+                      <option value="admin">Adm PCCE (Acesso Total)</option>
+                    </select>
+                  </div>
+
+                  {/* 6. Senha Inicial */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      6. Senha Inicial
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: 1234"
+                      value={newUserPassword}
+                      onChange={(e) => setNewUserPassword(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white outline-none focus:border-emerald-500 font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                  <button
+                    onClick={() => setShowCreateForm(false)}
+                    className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-bold transition"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    onClick={handleCreateSingleUser}
+                    disabled={isCreatingUser || !newFullName.trim() || !newEmail.trim()}
+                    className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-extrabold flex items-center gap-1.5 shadow-md shadow-emerald-600/30 transition"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>{isCreatingUser ? 'Salvando...' : 'Salvar Novo Usuário'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Batch Password Modal Overlay */}
             {showBatchPwdModal && (
@@ -643,7 +1067,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 <div className="flex gap-2">
                   <input
                     type="text"
-                    placeholder="Ex: @pm.ce.gov.br"
+                    placeholder="Ex: @pc.ce.gov.br"
                     value={batchNewDomain}
                     onChange={(e) => setBatchNewDomain(e.target.value)}
                     className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white flex-grow outline-none focus:border-blue-500"
@@ -658,8 +1082,162 @@ export const AdminModal: React.FC<AdminModalProps> = ({
               </div>
             )}
 
+            {/* Merge / Unify Users Modal Overlay (Fixed Dialog) */}
+            {showMergeModal && (
+              <div className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-5 bg-slate-950/85 backdrop-blur-md animate-fade-in">
+                <div className="bg-slate-900 border border-purple-500/50 rounded-2xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl relative max-h-[88vh] flex flex-col ring-1 ring-purple-500/30 space-y-4">
+                  {/* Header */}
+                  <div className="flex justify-between items-center pb-3 border-b border-slate-800 shrink-0">
+                    <div className="flex items-center gap-2.5">
+                      <div className="p-2 bg-purple-950 border border-purple-500/40 rounded-xl text-purple-400">
+                        <GitMerge className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-extrabold text-white">Unificar e Mesclar Cadastros Duplicados</h3>
+                        <p className="text-[11px] text-slate-400">
+                          Transfere plantões, vagas e histórico para a conta principal e remove a duplicada.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => setShowMergeModal(false)}
+                      className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition"
+                      title="Fechar"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+
+                  {/* Scrollable Body */}
+                  <div className="overflow-y-auto flex-grow space-y-3.5 pr-1 min-h-0">
+                    <p className="text-[11px] text-slate-300 leading-relaxed bg-slate-950/60 p-3 rounded-xl border border-slate-800">
+                      ℹ️ A unificação é atômica: todos os registros associados ao usuário duplicado serão atualizados instantaneamente para a conta principal no Firebase sem perda de dados.
+                    </p>
+
+                    {/* Auto-detected suggestion banner */}
+                    {(() => {
+                      const suggestions = getDuplicateSuggestions();
+                      if (suggestions.length > 0) {
+                        return (
+                          <div className="p-3 bg-purple-950/50 border border-purple-500/40 rounded-xl space-y-2">
+                            <span className="text-xs font-bold text-purple-300 flex items-center gap-1.5">
+                              <AlertCircle className="w-4 h-4 text-purple-400" />
+                              <span>{suggestions.length} par(es) duplicado(s) detectado(s):</span>
+                            </span>
+                            <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                              {suggestions.map(({ userA, userB, reason }, idx) => (
+                                <div
+                                  key={idx}
+                                  className="flex items-center justify-between text-xs bg-slate-900 p-2 rounded-lg border border-slate-800"
+                                >
+                                  <div className="truncate pr-2">
+                                    <span className="text-white font-bold">{userA.fullName || userA.name}</span>
+                                    <span className="text-slate-500 mx-1">↔</span>
+                                    <span className="text-white font-bold">{userB.fullName || userB.name}</span>
+                                    <span className="text-purple-400 text-[11px] ml-2 font-medium">({reason})</span>
+                                  </div>
+                                  <button
+                                    onClick={() => {
+                                      setPrimaryUid(userA.uid);
+                                      setSecondaryUid(userB.uid);
+                                    }}
+                                    className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-md text-[11px] shrink-0 transition"
+                                  >
+                                    Selecionar Par
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold text-emerald-400 mb-1">
+                          1. Conta Principal (MANTER CADASTRO):
+                        </label>
+                        <select
+                          value={primaryUid}
+                          onChange={(e) => setPrimaryUid(e.target.value)}
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-white outline-none focus:border-emerald-500"
+                        >
+                          <option value="">-- Selecione a conta a manter --</option>
+                          {usersList.map((u) => (
+                            <option key={u.uid} value={u.uid}>
+                              {u.fullName || u.name} ({u.email}) {u.matriculaCpf ? `- ${u.matriculaCpf}` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-rose-400 mb-1">
+                          2. Conta Duplicada (REMOVER E UNIFICAR):
+                        </label>
+                        <select
+                          value={secondaryUid}
+                          onChange={(e) => setSecondaryUid(e.target.value)}
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-white outline-none focus:border-rose-500"
+                        >
+                          <option value="">-- Selecione a conta a excluir --</option>
+                          {usersList
+                            .filter((u) => u.uid !== primaryUid)
+                            .map((u) => (
+                              <option key={u.uid} value={u.uid}>
+                                {u.fullName || u.name} ({u.email}) {u.matriculaCpf ? `- ${u.matriculaCpf}` : ''}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {primaryUid && secondaryUid && (
+                      <div className="p-3 bg-purple-950/60 border border-purple-500/40 rounded-xl space-y-1.5 text-xs text-purple-200 animate-fade-in">
+                        <div className="flex items-center gap-2 font-bold text-emerald-400">
+                          <span>🟢 MANTER (Principal):</span>
+                          <span className="text-white">
+                            {usersList.find((u) => u.uid === primaryUid)?.fullName || usersList.find((u) => u.uid === primaryUid)?.name} ({usersList.find((u) => u.uid === primaryUid)?.email})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 font-bold text-rose-400">
+                          <span>🔴 REMOVER (Duplicada):</span>
+                          <span className="text-white">
+                            {usersList.find((u) => u.uid === secondaryUid)?.fullName || usersList.find((u) => u.uid === secondaryUid)?.name} ({usersList.find((u) => u.uid === secondaryUid)?.email})
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-400 pt-1 border-t border-purple-900/50">
+                          ✓ Todos os plantões, horas e registros da conta duplicada serão reatribuídos atomicamente para a conta principal.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Pinned Footer */}
+                  <div className="flex justify-end gap-2 pt-3 border-t border-slate-800 shrink-0">
+                    <button
+                      onClick={() => setShowMergeModal(false)}
+                      className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-bold transition"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      onClick={handleMergeUsers}
+                      disabled={isMerging || !primaryUid || !secondaryUid}
+                      className="px-5 py-2 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white rounded-lg text-xs font-black flex items-center gap-1.5 shadow-lg shadow-purple-600/30 transition"
+                    >
+                      <GitMerge className="w-4 h-4" />
+                      <span>{isMerging ? 'Unificando...' : 'Confirmar Unificação'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Users List */}
-            <div className="flex-grow overflow-y-auto pr-1 space-y-2.5 min-h-[280px]">
+            <div className="flex-grow overflow-y-auto custom-scrollbar pr-1 space-y-2.5 min-h-0">
               {filteredUsers.length === 0 ? (
                 <div className="text-center py-12 text-slate-500 text-xs">
                   Nenhum usuário encontrado.
@@ -686,7 +1264,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                             Editar Cadastro Completo: {user.name}
                           </span>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
                             <div>
                               <label className="text-[10px] font-bold text-slate-400 mb-1 block">
                                 Nome Simples
@@ -695,6 +1273,31 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                                 type="text"
                                 value={editName}
                                 onChange={(e) => setEditName(e.target.value)}
+                                className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-white outline-none focus:border-indigo-500"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="text-[10px] font-bold text-amber-400 mb-1 block">
+                                Nome Completo
+                              </label>
+                              <input
+                                type="text"
+                                value={editFullName}
+                                onChange={(e) => setEditFullName(e.target.value)}
+                                className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-white outline-none focus:border-amber-500"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="text-[10px] font-bold text-slate-400 mb-1 block">
+                                Matrícula / CPF
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="XXX.XXX-X-X ou XXX..."
+                                value={editMatriculaCpf}
+                                onChange={(e) => setEditMatriculaCpf(formatMatriculaCpf(e.target.value))}
                                 className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-white outline-none focus:border-indigo-500"
                               />
                             </div>
@@ -771,8 +1374,13 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                             </button>
 
                             <div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-bold text-white text-sm">{user.name}</span>
+                                {user.fullName && user.fullName !== user.name && (
+                                  <span className="text-xs text-amber-300 font-medium bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-md">
+                                    {user.fullName}
+                                  </span>
+                                )}
                                 <span
                                   className={`text-[10px] font-black px-2 py-0.5 rounded-lg ${
                                     user.role === 'admin'
@@ -780,10 +1388,16 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                                       : 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
                                   }`}
                                 >
-                                  {user.role === 'admin' ? 'Adm PMCE' : 'OIP'}
+                                  {user.role === 'admin' ? 'Adm PCCE' : 'OIP'}
                                 </span>
                               </div>
                               <div className="flex items-center gap-3 text-xs text-slate-400 mt-0.5 flex-wrap">
+                                {user.matriculaCpf && (
+                                  <span className="flex items-center gap-1 text-slate-300 font-mono text-[11px] bg-slate-900 border border-slate-800 px-2 py-0.5 rounded">
+                                    <CreditCard className="w-3 h-3 text-indigo-400" />
+                                    <span>Mat/CPF: {user.matriculaCpf}</span>
+                                  </span>
+                                )}
                                 <span className="flex items-center gap-1 text-slate-300">
                                   <Mail className="w-3 h-3 text-slate-500" />
                                   {user.email}
@@ -798,6 +1412,19 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                           </div>
 
                           <div className="flex items-center gap-1.5 flex-wrap">
+                            <button
+                              onClick={() => {
+                                setPrimaryUid(user.uid);
+                                setSecondaryUid('');
+                                setShowMergeModal(true);
+                              }}
+                              className="p-1.5 bg-purple-950/80 hover:bg-purple-900 border border-purple-700/50 text-purple-300 rounded-lg text-xs font-bold transition flex items-center gap-1 px-2.5"
+                              title="Unificar / Mesclar este cadastro com outro"
+                            >
+                              <GitMerge className="w-3.5 h-3.5 text-purple-400" />
+                              <span>Unificar</span>
+                            </button>
+
                             <button
                               onClick={() => startEditUser(user)}
                               className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-bold transition flex items-center gap-1 px-2.5"
@@ -820,8 +1447,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                             </button>
 
                             <button
-                              onClick={() => handleDeleteUser(user.uid, user.name)}
-                              className="p-1.5 text-red-400 hover:bg-red-500/10 rounded-lg transition"
+                              onClick={() => handleDeleteUser(user)}
+                              className="p-1.5 text-red-400 hover:bg-red-500/10 hover:text-red-300 rounded-lg transition"
                               title="Remover Usuário"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -887,7 +1514,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                     type="text"
                     value={batchDefaultDomain}
                     onChange={(e) => setBatchDefaultDomain(e.target.value)}
-                    placeholder="Ex: @pm.ce.gov.br"
+                    placeholder="Ex: @pc.ce.gov.br"
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-xs text-white outline-none focus:border-emerald-500"
                   />
                   <span className="text-[10px] text-slate-500 block mt-0.5">
@@ -903,7 +1530,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-xs text-white outline-none focus:border-emerald-500"
                   >
                     <option value="officer">OIP (Seleção de Vagas)</option>
-                    <option value="admin">Adm PMCE (Acesso Total)</option>
+                    <option value="admin">Adm PCCE (Acesso Total)</option>
                   </select>
                 </div>
 
@@ -924,7 +1551,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
               <div>
                 <div className="flex justify-between items-center mb-1">
                   <label className="block text-xs font-bold text-slate-300">
-                    Lista de Policiais (Um por linha. Aceita: "Nome, Email" ou "Nome &lt;Email&gt;" ou só "Nome")
+                    Lista de Policiais (Um por linha. Aceita: "Nome Completo", "Nome, Matrícula" ou "Nome, Matrícula, Email")
                   </label>
                   <span className="text-[10px] text-emerald-400 font-bold bg-emerald-950/80 px-2 py-0.5 rounded border border-emerald-800/40">
                     {parsedBatchUsers.length} usuário(s) detectado(s)
@@ -935,7 +1562,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                   rows={6}
                   value={rawUserNamesInput}
                   onChange={(e) => setRawUserNamesInput(e.target.value)}
-                  placeholder={`Formatos Aceitos (Um por linha):\n1. Carlos Silva, carlos.silva@pm.ce.gov.br\n2. Fernanda Oliveira <fernanda@pm.ce.gov.br>\n3. João Santos\n4. Juliana Lima`}
+                  placeholder={`Formatos Aceitos (Um por linha):\n1. João Carlos da Silva (e-mail auto-gerado: joao.silva@pc.ce.gov.br)\n2. Carlos Eduardo Pereira, 123.456-7-X\n3. Fernanda Oliveira, 987.654-3-2, fernanda.oliveira@pc.ce.gov.br`}
                   className="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-xs text-white placeholder-slate-600 outline-none focus:border-emerald-500 leading-relaxed font-mono"
                 />
               </div>
@@ -953,8 +1580,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                       <thead className="bg-slate-950 text-slate-400 text-[10px] uppercase font-bold sticky top-0 border-b border-slate-800">
                         <tr>
                           <th className="p-2">#</th>
-                          <th className="p-2">Nome Formatado</th>
-                          <th className="p-2">E-mail Cadastrado</th>
+                          <th className="p-2">Nome Completo / Exibição</th>
+                          <th className="p-2">Matrícula/CPF</th>
+                          <th className="p-2">E-mail (Auto/Inserido)</th>
                           <th className="p-2">Perfil</th>
                           <th className="p-2">Senha Padrão</th>
                         </tr>
@@ -963,7 +1591,13 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                         {parsedBatchUsers.map((usr, idx) => (
                           <tr key={idx} className="hover:bg-slate-800/40">
                             <td className="p-2 text-slate-500 font-mono text-[10px]">{idx + 1}</td>
-                            <td className="p-2 font-bold text-white">{usr.formattedName}</td>
+                            <td className="p-2 font-bold text-white">
+                              {usr.fullName}
+                              {usr.fullName !== usr.formattedName && (
+                                <span className="text-[10px] text-slate-400 font-normal ml-1">({usr.formattedName})</span>
+                              )}
+                            </td>
+                            <td className="p-2 font-mono text-indigo-300 text-[11px]">{usr.matriculaCpf || '—'}</td>
                             <td className="p-2 text-emerald-300 font-mono text-[11px]">{usr.email}</td>
                             <td className="p-2">
                               <span className="bg-indigo-500/20 text-indigo-300 text-[10px] px-1.5 py-0.5 rounded font-bold">
@@ -999,7 +1633,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
             <div className="space-y-4 p-5 bg-slate-950 border border-slate-800 rounded-xl">
               <h3 className="text-sm font-extrabold text-amber-400 flex items-center gap-2">
                 <PlusCircle className="w-4 h-4" />
-                <span>Gerador Automático de Escala Mensal PMCE</span>
+                <span>Gerador Automático de Escala Mensal PCCE</span>
               </h3>
               <p className="text-xs text-slate-400 leading-relaxed">
                 Esta ferramenta cria automaticamente as vagas de extra para todos os dias do mês selecionado na base do Firebase.
@@ -1091,7 +1725,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                     type="text"
                     value={batchMotivo}
                     onChange={(e) => setBatchMotivo(e.target.value)}
-                    placeholder="Ex: Escala Extra OIP PMCE"
+                    placeholder="Ex: Escala Extra OIP PCCE"
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-xs text-white placeholder-slate-600 outline-none focus:border-amber-500"
                   />
                 </div>
@@ -1104,6 +1738,119 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 <Sparkles className="w-4 h-4" />
                 <span>Gerar Vagas Para Todo o Mês no Firebase</span>
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* Single User Delete Confirmation Modal */}
+        {userToDelete && (
+          <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+            <div className="bg-slate-900 border border-red-500/60 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+              <div className="flex items-center gap-3 pb-3 border-b border-slate-800">
+                <div className="p-2.5 bg-red-500/20 text-red-400 rounded-xl border border-red-500/30">
+                  <Trash2 className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white">Confirmar Exclusão de Usuário</h3>
+                  <p className="text-xs text-slate-400">Exclusão permanente do Realtime Database</p>
+                </div>
+              </div>
+
+              <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                <div className="flex justify-between items-start">
+                  <span className="text-xs font-bold text-slate-400">Usuário:</span>
+                  <span className="text-sm font-extrabold text-amber-300">{userToDelete.fullName || userToDelete.name}</span>
+                </div>
+                <div className="flex justify-between items-center text-xs">
+                  <span className="text-slate-400">Exibição:</span>
+                  <span className="text-slate-200 font-bold">{userToDelete.name}</span>
+                </div>
+                <div className="flex justify-between items-center text-xs">
+                  <span className="text-slate-400">E-mail:</span>
+                  <span className="text-emerald-400 font-mono">{userToDelete.email}</span>
+                </div>
+                {userToDelete.matriculaCpf && (
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="text-slate-400">Matrícula/CPF:</span>
+                    <span className="text-indigo-300 font-mono">{userToDelete.matriculaCpf}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 bg-red-950/50 border border-red-500/40 rounded-xl flex items-start gap-2.5">
+                <AlertCircle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+                <span className="text-xs text-red-200 leading-relaxed font-medium">
+                  Atenção: Tem certeza de que deseja excluir permanentemente este usuário? O registro será removido do banco de dados e ele não conseguirá mais acessar o sistema.
+                </span>
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setUserToDelete(null)}
+                  disabled={isDeletingUser}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmDeleteUser}
+                  disabled={isDeletingUser}
+                  className="px-5 py-2 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white rounded-xl text-xs font-extrabold flex items-center gap-2 shadow-lg shadow-red-600/30 transition"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{isDeletingUser ? 'Excluindo...' : 'Sim, Excluir do Banco'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Bulk Users Delete Confirmation Modal */}
+        {showBulkDeleteConfirm && (
+          <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+            <div className="bg-slate-900 border border-red-500/60 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+              <div className="flex items-center gap-3 pb-3 border-b border-slate-800">
+                <div className="p-2.5 bg-red-500/20 text-red-400 rounded-xl border border-red-500/30">
+                  <Trash2 className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white">Exclusão em Lote ({selectedUids.length} Usuários)</h3>
+                  <p className="text-xs text-slate-400">Confirmação de remoção múltipla</p>
+                </div>
+              </div>
+
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Tem certeza que deseja remover permanentemente os <strong className="text-amber-300 font-bold">{selectedUids.length} usuários selecionados</strong> do banco de dados Realtime Database?
+              </p>
+
+              <div className="p-3 bg-red-950/50 border border-red-500/40 rounded-xl flex items-start gap-2.5">
+                <AlertCircle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+                <span className="text-xs text-red-200 leading-relaxed font-medium">
+                  Esta operação é irreversível. Todos os cadastros selecionados serão excluídos permanentemente.
+                </span>
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBulkDeleteConfirm(false)}
+                  disabled={isDeletingUser}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmBulkDelete}
+                  disabled={isDeletingUser}
+                  className="px-5 py-2 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white rounded-xl text-xs font-extrabold flex items-center gap-2 shadow-lg shadow-red-600/30 transition"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{isDeletingUser ? 'Excluindo...' : 'Sim, Excluir Todos'}</span>
+                </button>
+              </div>
             </div>
           </div>
         )}

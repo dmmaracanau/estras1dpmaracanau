@@ -1,16 +1,19 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, Edit, CalendarDays, CheckCircle2, UserCheck, Shield, Clock, XCircle, User, UserX, Info, ChevronDown, ChevronUp, Sun, Moon, Check, X } from 'lucide-react';
+import { Plus, Trash2, Edit, CalendarDays, CheckCircle2, UserCheck, Shield, Clock, XCircle, User, UserX, Info, ChevronDown, ChevronUp, Sun, Moon, Check, X, UserPlus, Search } from 'lucide-react';
 import { Shift, UserProfile } from '../types';
 import { getEquipe, formatClaimedAt } from '../utils/dateUtils';
+import { getOfficerDisplayName } from '../utils/formatters';
 
 interface DayDetailsSidebarProps {
   selectedDate: string | null;
   shifts: Shift[];
   shiftsData?: Record<string, Shift[]>;
   currentUser: UserProfile | null;
+  usersList?: UserProfile[];
   onClaimVacancy: (dateStr: string, shiftId: string) => void;
   onForfeitVacancy: (dateStr: string, shiftId: string) => void;
-  onUnlinkOfficer?: (dateStr: string, shiftId: string) => void;
+  onUnlinkOfficer?: (dateStr: string, shiftId: string, officerTarget?: { name?: string; officerUid?: string }) => void;
+  onAssignOfficerToVacancy?: (dateStr: string, shiftId: string, officer: { name: string; officerUid?: string }) => void;
   onAddShift: (periodo: 'Diurno' | 'Noturno', horario: string, motivo: string) => void;
   onDeleteShift: (dateStr: string, idx: number) => void;
   onEditShift?: (dateStr: string, idx: number, updatedData: Partial<Shift>) => void;
@@ -22,9 +25,11 @@ export const DayDetailsSidebar: React.FC<DayDetailsSidebarProps> = ({
   shifts,
   shiftsData,
   currentUser,
+  usersList = [],
   onClaimVacancy,
   onForfeitVacancy,
   onUnlinkOfficer,
+  onAssignOfficerToVacancy,
   onAddShift,
   onDeleteShift,
   onEditShift,
@@ -41,6 +46,18 @@ export const DayDetailsSidebar: React.FC<DayDetailsSidebarProps> = ({
   const [editHorario, setEditHorario] = useState('20:00 as 08:00');
   const [editMotivo, setEditMotivo] = useState('');
   const [editName, setEditName] = useState('');
+
+  // Admin: Indicar OIP state
+  const [assigningShiftId, setAssigningShiftId] = useState<string | null>(null);
+  const [searchOfficerQuery, setSearchOfficerQuery] = useState('');
+  const [customOfficerName, setCustomOfficerName] = useState('');
+
+  // Admin: Confirm Unlink Officer state modal
+  const [unlinkConfirmData, setUnlinkConfirmData] = useState<{
+    shiftId: string;
+    displayName: string;
+    officerTarget: { name?: string; officerUid?: string };
+  } | null>(null);
 
   // Track expanded card IDs (empty by default so ALL cards start collapsed as requested)
   const [expandedShiftIds, setExpandedShiftIds] = useState<Record<string, boolean>>({});
@@ -163,7 +180,7 @@ export const DayDetailsSidebar: React.FC<DayDetailsSidebarProps> = ({
         )}
 
         {/* Vacancies Collapsible Cards List */}
-        <div className="space-y-2.5 mb-4 max-h-[460px] overflow-y-auto pr-1">
+        <div className="space-y-2.5 mb-4 max-h-[calc(100vh-320px)] md:max-h-[460px] overflow-y-auto custom-scrollbar pr-1">
           {shifts.length === 0 ? (
             <div className="p-6 bg-slate-950/70 border border-slate-800/80 rounded-2xl text-center text-xs text-slate-500 italic leading-relaxed">
               <Info className="w-6 h-6 text-slate-600 mx-auto mb-2" />
@@ -272,7 +289,7 @@ export const DayDetailsSidebar: React.FC<DayDetailsSidebarProps> = ({
                               </span>
                               <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5 mt-0.5">
                                 <span className="text-xs sm:text-sm font-black text-amber-300 break-words leading-tight">
-                                  {s.name}
+                                  {getOfficerDisplayName(s, usersList)}
                                 </span>
                                 {s.claimedAt && (
                                   <span className="text-[10px] font-medium text-slate-400 flex items-center gap-1 shrink-0">
@@ -293,7 +310,7 @@ export const DayDetailsSidebar: React.FC<DayDetailsSidebarProps> = ({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onForfeitVacancy(selectedDate, s.id);
+                                  onForfeitVacancy(selectedDate, shiftId);
                                 }}
                                 className="flex-1 bg-red-500/20 hover:bg-red-500/30 text-red-200 border border-red-500/50 font-bold py-1.5 px-3 rounded-xl text-xs transition shadow flex items-center justify-center gap-1.5 active:scale-95"
                               >
@@ -307,9 +324,12 @@ export const DayDetailsSidebar: React.FC<DayDetailsSidebarProps> = ({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  if (window.confirm(`Desvincular "${s.name}" desta vaga e liberá-la novamente?`)) {
-                                    onUnlinkOfficer?.(selectedDate, s.id);
-                                  }
+                                  const displayName = getOfficerDisplayName(s, usersList);
+                                  setUnlinkConfirmData({
+                                    shiftId,
+                                    displayName,
+                                    officerTarget: { name: s.name, officerUid: s.officerUid },
+                                  });
                                 }}
                                 className={`bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 font-bold py-1.5 px-3 rounded-xl text-xs transition shadow flex items-center justify-center gap-1.5 active:scale-95 ${
                                   isOccupiedByCurrent ? 'flex-1' : 'w-full'
@@ -327,32 +347,52 @@ export const DayDetailsSidebar: React.FC<DayDetailsSidebarProps> = ({
                       /* VACANT / AVAILABLE BLOCK */
                       <div>
                         {currentUser ? (
-                          isLimitReached ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onClaimVacancy(selectedDate, s.id);
-                              }}
-                              className="w-full bg-red-950/70 hover:bg-red-900/80 text-red-300 font-bold py-2 px-3 rounded-xl text-xs border border-red-500/50 flex items-center justify-center gap-2 transition shadow"
-                              title={`Limite de ${maxLimit}h atingido no mês`}
-                            >
-                              <Shield className="w-4 h-4 text-red-400" />
-                              <span>Bloqueado ({maxLimit}h Atingidas)</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onClaimVacancy(selectedDate, s.id);
-                              }}
-                              className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-black py-2 px-3 rounded-xl text-xs transition shadow-lg flex items-center justify-center gap-2 active:scale-95"
-                            >
-                              <UserCheck className="w-4 h-4" />
-                              <span>Escolher Esta Vaga</span>
-                            </button>
-                          )
+                          <div className="flex flex-col sm:flex-row items-stretch gap-2">
+                            {isLimitReached ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onClaimVacancy(selectedDate, shiftId);
+                                }}
+                                className="flex-1 bg-red-950/70 hover:bg-red-900/80 text-red-300 font-bold py-2 px-3 rounded-xl text-xs border border-red-500/50 flex items-center justify-center gap-2 transition shadow"
+                                title={`Limite de ${maxLimit}h atingido no mês`}
+                              >
+                                <Shield className="w-4 h-4 text-red-400 shrink-0" />
+                                <span>Bloqueado ({maxLimit}h)</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onClaimVacancy(selectedDate, shiftId);
+                                }}
+                                className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-black py-2 px-3 rounded-xl text-xs transition shadow-lg flex items-center justify-center gap-1.5 active:scale-95"
+                              >
+                                <UserCheck className="w-4 h-4 shrink-0" />
+                                <span>Escolher Vaga</span>
+                              </button>
+                            )}
+
+                            {/* ADMIN OPTION: Indicar OIP */}
+                            {currentUser.role === 'admin' && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setAssigningShiftId(shiftId);
+                                  setSearchOfficerQuery('');
+                                  setCustomOfficerName('');
+                                }}
+                                className="bg-purple-600 hover:bg-purple-500 text-white font-black py-2 px-3 rounded-xl text-xs transition shadow-lg flex items-center justify-center gap-1.5 active:scale-95 shrink-0"
+                                title="Atribuir / Indicar um policial para preencher esta vaga"
+                              >
+                                <UserPlus className="w-4 h-4 text-purple-200 shrink-0" />
+                                <span>Indicar OIP</span>
+                              </button>
+                            )}
+                          </div>
                         ) : (
                           <button
                             type="button"
@@ -563,6 +603,218 @@ export const DayDetailsSidebar: React.FC<DayDetailsSidebarProps> = ({
             <span>Adicionar Vaga</span>
           </button>
         </form>
+      )}
+
+      {/* Modal Indicar OIP (Admin) */}
+      {assigningShiftId && (
+        <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-slate-900 border border-purple-500/50 rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl max-h-[90vh] flex flex-col text-left">
+            {/* Header */}
+            <div className="flex justify-between items-center pb-3 border-b border-slate-800 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-purple-500/20 text-purple-300 rounded-xl border border-purple-500/30">
+                  <UserPlus className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white">Indicar OIP para a Vaga</h3>
+                  <p className="text-xs text-slate-400">
+                    Selecione um policial cadastrado ou digite o nome para vinculá-lo.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAssigningShiftId(null);
+                  setSearchOfficerQuery('');
+                  setCustomOfficerName('');
+                }}
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Search Input */}
+            <div className="relative shrink-0">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+              <input
+                type="text"
+                placeholder="Buscar policial por nome, e-mail ou matrícula/CPF..."
+                value={searchOfficerQuery}
+                onChange={(e) => setSearchOfficerQuery(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-purple-500"
+              />
+            </div>
+
+            {/* Officers List */}
+            <div className="flex-1 overflow-y-auto custom-scrollbar space-y-2 pr-1 min-h-[180px] max-h-[300px]">
+              {usersList.filter((u) => {
+                if (!searchOfficerQuery.trim()) return true;
+                const q = searchOfficerQuery.trim().toLowerCase();
+                const nameMatch = u.name ? u.name.toLowerCase().includes(q) : false;
+                const fullNameMatch = u.fullName ? u.fullName.toLowerCase().includes(q) : false;
+                const emailMatch = u.email ? u.email.toLowerCase().includes(q) : false;
+                const matMatch = u.matriculaCpf ? u.matriculaCpf.toLowerCase().includes(q) : false;
+                return nameMatch || fullNameMatch || emailMatch || matMatch;
+              }).length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+                  Nenhum policial encontrado com esta busca.
+                </div>
+              ) : (
+                usersList
+                  .filter((u) => {
+                    if (!searchOfficerQuery.trim()) return true;
+                    const q = searchOfficerQuery.trim().toLowerCase();
+                    const nameMatch = u.name ? u.name.toLowerCase().includes(q) : false;
+                    const fullNameMatch = u.fullName ? u.fullName.toLowerCase().includes(q) : false;
+                    const emailMatch = u.email ? u.email.toLowerCase().includes(q) : false;
+                    const matMatch = u.matriculaCpf ? u.matriculaCpf.toLowerCase().includes(q) : false;
+                    return nameMatch || fullNameMatch || emailMatch || matMatch;
+                  })
+                  .map((usr) => (
+                    <div
+                      key={usr.uid}
+                      className="p-3 bg-slate-950/80 hover:bg-slate-800/80 border border-slate-800 hover:border-purple-500/50 rounded-xl flex items-center justify-between gap-3 transition"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-extrabold text-white text-xs sm:text-sm">{usr.name}</span>
+                          {usr.fullName && usr.fullName !== usr.name && (
+                            <span className="text-[10px] text-amber-300 font-medium bg-amber-500/10 px-1.5 py-0.5 rounded">
+                              {usr.fullName}
+                            </span>
+                          )}
+                          <span
+                            className={`text-[9px] font-black px-1.5 py-0.5 rounded ${
+                              usr.role === 'admin'
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                                : 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
+                            }`}
+                          >
+                            {usr.role === 'admin' ? 'Adm' : 'OIP'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5 flex-wrap">
+                          {usr.matriculaCpf && (
+                            <span className="text-slate-300 font-mono">Mat/CPF: {usr.matriculaCpf}</span>
+                          )}
+                          <span className="truncate">{usr.email}</span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (selectedDate && assigningShiftId && onAssignOfficerToVacancy) {
+                            onAssignOfficerToVacancy(selectedDate, assigningShiftId, {
+                              name: usr.name,
+                              officerUid: usr.uid,
+                            });
+                          }
+                          setAssigningShiftId(null);
+                          setSearchOfficerQuery('');
+                          setCustomOfficerName('');
+                        }}
+                        className="px-3 py-1.5 bg-purple-600 hover:bg-purple-500 text-white rounded-lg text-xs font-extrabold flex items-center gap-1 shadow-md shadow-purple-600/30 transition shrink-0"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Indicar</span>
+                      </button>
+                    </div>
+                  ))
+              )}
+            </div>
+
+            {/* Manual Name Fallback */}
+            <div className="pt-3 border-t border-slate-800 space-y-2 shrink-0">
+              <label className="block text-xs font-bold text-slate-300">
+                Ou digite um nome manualmente (caso não esteja cadastrado):
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="Ex: SGT Carlos Silva"
+                  value={customOfficerName}
+                  onChange={(e) => setCustomOfficerName(e.target.value)}
+                  className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-purple-500"
+                />
+                <button
+                  type="button"
+                  disabled={!customOfficerName.trim()}
+                  onClick={() => {
+                    if (selectedDate && assigningShiftId && onAssignOfficerToVacancy && customOfficerName.trim()) {
+                      onAssignOfficerToVacancy(selectedDate, assigningShiftId, {
+                        name: customOfficerName.trim(),
+                      });
+                    }
+                    setAssigningShiftId(null);
+                    setSearchOfficerQuery('');
+                    setCustomOfficerName('');
+                  }}
+                  className="px-4 py-2 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-extrabold rounded-xl text-xs transition shadow shrink-0"
+                >
+                  Confirmar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Confirmation for Unlink Officer (Admin) */}
+      {unlinkConfirmData && (
+        <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-slate-900 border border-amber-500/60 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl text-left">
+            <div className="flex items-center gap-3 pb-3 border-b border-slate-800">
+              <div className="p-2.5 bg-amber-500/20 text-amber-400 rounded-xl border border-amber-500/30">
+                <UserX className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-white">Desvincular OIP da Vaga</h3>
+                <p className="text-xs text-slate-400">Confirmação de liberação de vaga</p>
+              </div>
+            </div>
+
+            <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 space-y-2">
+              <div className="flex justify-between items-center text-xs">
+                <span className="text-slate-400 font-bold">Policial Escalado:</span>
+                <span className="text-amber-300 font-extrabold text-sm">{unlinkConfirmData.displayName}</span>
+              </div>
+              <div className="flex justify-between items-center text-xs">
+                <span className="text-slate-400">Data da Vaga:</span>
+                <span className="text-slate-200 font-mono font-bold">{selectedDate ? selectedDate.split('-').reverse().join('/') : ''}</span>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Deseja desvincular <strong className="text-amber-300 font-bold">{unlinkConfirmData.displayName}</strong> desta vaga? A vaga será liberada imediatamente para novas candidaturas e o banco de horas será recalculado.
+            </p>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setUnlinkConfirmData(null)}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedDate && unlinkConfirmData) {
+                    onUnlinkOfficer?.(selectedDate, unlinkConfirmData.shiftId, unlinkConfirmData.officerTarget);
+                  }
+                  setUnlinkConfirmData(null);
+                }}
+                className="px-5 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-lg shadow-amber-600/30 transition"
+              >
+                <UserX className="w-4 h-4" />
+                <span>Sim, Desvincular OIP</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </aside>
   );

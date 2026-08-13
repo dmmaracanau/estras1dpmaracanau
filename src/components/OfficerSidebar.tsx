@@ -116,7 +116,7 @@ export const OfficerSidebar: React.FC<OfficerSidebarProps> = ({
           </div>
 
           {/* User / Officer List */}
-          <div className="space-y-1.5 max-h-[480px] overflow-y-auto pr-1">
+          <div className="space-y-1.5 max-h-[calc(100vh-260px)] md:max-h-[480px] overflow-y-auto custom-scrollbar pr-1">
             {activeOfficersWithShifts.length === 0 ? (
               <div className="p-4 bg-slate-950/60 rounded-xl border border-slate-800/80 text-center text-xs text-slate-500 italic">
                 <Users className="w-5 h-5 mx-auto text-slate-600 mb-1" />

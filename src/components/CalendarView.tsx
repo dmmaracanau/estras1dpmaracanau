@@ -2,6 +2,8 @@ import React, { useState, useRef } from 'react';
 import { ChevronLeft, ChevronRight, Calendar as CalendarIcon } from 'lucide-react';
 import { Shift } from '../types';
 import { getEquipe, isDateInPast, formatDateToISO, formatClaimedAt } from '../utils/dateUtils';
+import { getOfficerDisplayName } from '../utils/formatters';
+import { triggerHaptic } from '../utils/haptics';
 
 type StatHoverType = 'totais' | 'diurnas' | 'noturnas' | 'preenchidas' | null;
 
@@ -48,6 +50,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
     // Detect horizontal swipe (>50px and x movement > y movement)
     if (Math.abs(deltaX) > 50 && Math.abs(deltaX) > Math.abs(deltaY)) {
+      triggerHaptic(20);
       if (deltaX < 0) {
         onChangeMonth(1); // Swipe left -> Next month
       } else {
@@ -100,10 +103,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     <section
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
-      className="flex-grow bg-slate-900 border border-slate-800 rounded-2xl p-4 md:p-6 shadow-xl flex flex-col justify-between overflow-hidden w-full select-none"
+      className="flex-grow bg-slate-900 border border-slate-800 rounded-2xl p-2.5 sm:p-5 md:p-6 shadow-xl flex flex-col justify-between overflow-hidden w-full select-none"
     >
       {/* Calendar Header Controls */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-6">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 sm:gap-3 mb-3 sm:mb-6">
         <div className="flex flex-wrap items-center gap-3 sm:gap-4">
           <div className="flex items-center gap-2">
             <button
@@ -214,10 +217,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       </div>
 
       {/* Calendar Grid */}
-      <div className="calendar-grid gap-2 flex-grow">
+      <div className="calendar-grid gap-1.5 sm:gap-2 flex-grow">
         {/* Empty cells before month start */}
         {Array.from({ length: firstDayOfWeek }).map((_, idx) => (
-          <div key={`empty-${idx}`} className="h-18 sm:h-24 bg-slate-950/40 rounded-xl border border-slate-900/50" />
+          <div key={`empty-${idx}`} className="h-13 sm:h-16 bg-slate-950/40 rounded-xl border border-slate-900/50" />
         ))}
 
         {/* Day Cells */}
@@ -264,13 +267,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
           const totalShifts = shifts.length;
           // Responsive sizing for mobile screens: smaller dots when many shifts exist to fit inside the tile
-          const dotSizeClass = totalShifts > 4 ? 'w-1.5 h-1.5 sm:w-2.5 sm:h-2.5' : 'w-2 h-2 sm:w-2.5 sm:h-2.5';
+          const dotSizeClass = totalShifts > 4 ? 'w-1.5 h-1.5 sm:w-2 sm:h-2' : 'w-1.5 h-1.5 sm:w-2 sm:h-2';
 
           return (
             <div
               key={dateStr}
-              onClick={() => onSelectDate(dateStr)}
-              className={`h-18 sm:h-24 bg-slate-800/80 rounded-xl p-1.5 sm:p-2 cursor-pointer hover:ring-2 hover:ring-indigo-500 transition-all flex flex-col justify-between relative overflow-hidden select-none ${
+              onClick={() => {
+                triggerHaptic(12);
+                onSelectDate(dateStr);
+              }}
+              className={`h-13 sm:h-16 bg-slate-800/80 rounded-xl p-1 sm:p-1.5 cursor-pointer hover:ring-2 hover:ring-indigo-500 transition-all flex flex-col justify-between relative overflow-hidden select-none ${
                 isSelected ? 'ring-2 ring-indigo-500 bg-slate-800 shadow-lg' : ''
               } ${hasShiftForOfficer ? 'highlight-day' : ''} ${isEmpty ? 'empty-day' : ''} ${
                 isPast ? 'past-day' : ''
@@ -278,16 +284,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             >
               {/* Day Number and Team Badge */}
               <div className="flex justify-between items-start leading-none">
-                <span className={`font-black text-sm sm:text-lg ${isSelected ? 'text-indigo-400' : 'text-white'}`}>
+                <span className={`font-black text-xs sm:text-base ${isSelected ? 'text-indigo-400' : 'text-white'}`}>
                   {d}
                 </span>
-                <span className={`text-[9px] sm:text-xs font-black eq-${eq}`}>
+                <span className={`text-[9px] sm:text-[11px] font-black eq-${eq}`}>
                   {eq}
                 </span>
               </div>
 
               {/* Shift Indicator Dots - Responsive & mobile-friendly spacing */}
-              <div className="flex flex-wrap gap-1 sm:gap-1.5 items-end justify-start min-h-[14px] sm:min-h-[16px] w-full pt-1 overflow-hidden">
+              <div className="flex flex-wrap gap-0.5 sm:gap-1 items-end justify-start min-h-[10px] sm:min-h-[12px] w-full pt-0.5 overflow-hidden">
                 {shifts.map((s, idx) => {
                   const isFilled = isFilledShift(s);
                   const isNight = isNightShift(s);
@@ -315,7 +321,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       className={`${dotSizeClass} rounded-full ${dotColor} ring-1 ring-slate-900 shadow-sm transition-all shrink-0 ${
                         isDotHighlighted ? 'scale-150 ring-2 ring-white z-20 animate-pulse' : 'hover:scale-125'
                       }`}
-                      title={`${periodText} ${s.horario || ''}${s.name ? ` (Preenchida por: ${s.name}${claimedInfo})` : ' (Vaga Disponível)'}`}
+                      title={`${periodText} ${s.horario || ''}${s.name ? ` (Preenchida por: ${getOfficerDisplayName(s)}${claimedInfo})` : ' (Vaga Disponível)'}`}
                     />
                   );
                 })}

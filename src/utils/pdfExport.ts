@@ -1,5 +1,5 @@
 import jsPDF from 'jspdf';
-import { Shift } from '../types';
+import { Shift, UserProfile } from '../types';
 import { getEquipe, formatClaimedAt } from './dateUtils';
 
 // Helper to format date string YYYY-MM-DD to DD/MM/YYYY
@@ -8,8 +8,53 @@ function formatDate(dateStr: string) {
   return `${d}/${m}/${y}`;
 }
 
+// Helper to resolve full name and matriculaCpf or fallback name for an assigned officer
+function getOfficerDetails(shift: Shift, usersList: UserProfile[] = []): { fullName: string; matriculaCpf: string } {
+  if (!shift.name || shift.name.trim() === '') {
+    return { fullName: '', matriculaCpf: '-' };
+  }
+
+  const cleanShiftName = shift.name.trim().toLowerCase();
+
+  // 1. Match by officerUid
+  let matchedUser: UserProfile | undefined;
+  if (shift.officerUid) {
+    matchedUser = usersList.find((u) => u.uid === shift.officerUid);
+  }
+
+  // 2. Match by name or fullName in usersList
+  if (!matchedUser) {
+    matchedUser = usersList.find(
+      (u) =>
+        (u.name && u.name.trim().toLowerCase() === cleanShiftName) ||
+        (u.fullName && u.fullName.trim().toLowerCase() === cleanShiftName)
+    );
+  }
+
+  if (matchedUser) {
+    const fullName = (matchedUser.fullName && matchedUser.fullName.trim()) || (matchedUser.name && matchedUser.name.trim()) || shift.name.trim();
+    const matriculaCpf = (matchedUser.matriculaCpf && matchedUser.matriculaCpf.trim()) || '-';
+    return { fullName, matriculaCpf };
+  }
+
+  return {
+    fullName: shift.name.trim(),
+    matriculaCpf: '-',
+  };
+}
+
+// Helper to resolve full name or fallback name for an assigned officer
+function getOfficerDisplayName(shift: Shift, usersList: UserProfile[] = []): string {
+  return getOfficerDetails(shift, usersList).fullName || shift.name.trim();
+}
+
 // 1. Export General Escala PDF (Organized by Day)
-export function exportGeneralScalePDF(shiftsData: Record<string, Shift[]>, currentView: Date, institutionName = '1ª Delegacia de Polícia Civil de Maracanaú') {
+export function exportGeneralScalePDF(
+  shiftsData: Record<string, Shift[]>,
+  currentView: Date,
+  institutionName = '1ª Delegacia de Polícia Civil de Maracanaú',
+  usersList: UserProfile[] = []
+) {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -24,7 +69,7 @@ export function exportGeneralScalePDF(shiftsData: Record<string, Shift[]>, curre
   let yPos = 15;
 
   // Header Banner
-  doc.setFillColor(15, 23, 42);
+  doc.setFillColor(15, 23, 42); // Slate 900 / Official Police Navy
   doc.rect(10, 10, 190, 28, 'F');
 
   doc.setTextColor(255, 255, 255);
@@ -32,7 +77,7 @@ export function exportGeneralScalePDF(shiftsData: Record<string, Shift[]>, curre
   doc.setFontSize(12);
   doc.text('POLÍCIA CIVIL DO ESTADO DO CEARÁ - PCCE', 15, 18);
 
-  doc.setTextColor(217, 119, 6);
+  doc.setTextColor(217, 119, 6); // Police Gold Accent
   doc.setFontSize(10);
   doc.text(institutionName.toUpperCase(), 15, 24);
 
@@ -55,12 +100,14 @@ export function exportGeneralScalePDF(shiftsData: Record<string, Shift[]>, curre
     return;
   }
 
+  let globalRowIndex = 0;
+
   dates.forEach((dateStr) => {
     const shifts = shiftsData[dateStr] || [];
     if (shifts.length === 0) return;
 
-    // Check page space for Day Header
-    if (yPos > 250) {
+    // Check page space for Day Header + Column Header
+    if (yPos > 240) {
       doc.addPage();
       yPos = 15;
     }
@@ -68,62 +115,96 @@ export function exportGeneralScalePDF(shiftsData: Record<string, Shift[]>, curre
     const eq = getEquipe(dateStr);
     const dateFormatted = formatDate(dateStr);
 
-    // Day Header Box
-    doc.setFillColor(30, 41, 59);
+    // 1. Main Day Header Box (Dark Police Navy - #0f172a)
+    doc.setFillColor(15, 23, 42);
     doc.rect(10, yPos, 190, 7.5, 'F');
+    doc.setDrawColor(15, 23, 42);
+    doc.rect(10, yPos, 190, 7.5, 'S');
     doc.setTextColor(255, 255, 255);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
     doc.text(`DIA ${dateFormatted}  —  EQUIPE ${eq}`, 14, yPos + 5.2);
 
-    yPos += 8.5;
+    yPos += 7.5;
 
-    // Table Header
-    doc.setFillColor(241, 245, 249);
-    doc.rect(10, yPos, 190, 6, 'F');
-    doc.setDrawColor(203, 213, 225);
-    doc.rect(10, yPos, 190, 6);
+    // 2. Column Header Line (Police Blue #1e3a8a with vertical column dividers)
+    doc.setFillColor(30, 58, 138); // Police Blue-900 (#1e3a8a)
+    doc.rect(10, yPos, 190, 6.5, 'F');
+    doc.setDrawColor(30, 58, 138);
+    doc.rect(10, yPos, 190, 6.5, 'S');
 
-    doc.setTextColor(71, 85, 105);
+    // Vertical dividers in Header
+    doc.setDrawColor(255, 255, 255);
+    doc.setLineWidth(0.2);
+    [31, 57, 115, 145].forEach((xVal) => {
+      doc.line(xVal, yPos, xVal, yPos + 6.5);
+    });
+
+    doc.setTextColor(255, 255, 255); // White text for column names
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
-    doc.text('TURNO', 12, yPos + 4.2);
-    doc.text('HORÁRIO', 33, yPos + 4.2);
-    doc.text('POLICIAL / STATUS', 68, yPos + 4.2);
-    doc.text('MOTIVO / OBSERVAÇÃO', 125, yPos + 4.2);
+    doc.text('TURNO', 12, yPos + 4.5);
+    doc.text('HORÁRIO', 33, yPos + 4.5);
+    doc.text('NOME COMPLETO / STATUS', 59, yPos + 4.5);
+    doc.text('MATRÍCULA / CPF', 117, yPos + 4.5);
+    doc.text('MOTIVO / OBSERVAÇÃO', 147, yPos + 4.5);
 
     yPos += 6.5;
 
-    // Table Rows
+    // 3. Table Rows with Discrete Alternating Colors (Zebra Striping) and Vertical Division Lines
     shifts.forEach((s) => {
+      globalRowIndex++;
       const isNight = s.periodo === 'Noturno' || (s.horario && s.horario.startsWith('20:'));
       const isFilled = Boolean(s.name && s.name.trim() !== '');
 
-      const maxMotivoWidth = 72;
+      const { fullName, matriculaCpf } = getOfficerDetails(s, usersList);
+
       const maxNameWidth = 54;
+      const maxMatriculaWidth = 26;
+      const maxMotivoWidth = 51;
 
       const motivoRaw = s.motivo && s.motivo.trim() !== '' ? s.motivo.trim() : '-';
-      const nameRaw = isFilled ? `OIP: ${s.name}` : '[VAGA DISPONÍVEL]';
+      const nameRaw = isFilled ? fullName : '[VAGA DISPONÍVEL]';
+      const matriculaRaw = isFilled ? matriculaCpf : '-';
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       const motivoLines: string[] = doc.splitTextToSize(motivoRaw, maxMotivoWidth);
 
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      const matriculaLines: string[] = doc.splitTextToSize(matriculaRaw, maxMatriculaWidth);
+
       doc.setFont('helvetica', isFilled ? 'bold' : 'italic');
       doc.setFontSize(8.5);
       const nameLines: string[] = doc.splitTextToSize(nameRaw, maxNameWidth);
 
-      const lineCount = Math.max(motivoLines.length, nameLines.length, 1);
+      const lineCount = Math.max(motivoLines.length, nameLines.length, matriculaLines.length, 1);
       const lineHeight = 3.8;
-      const rowHeight = Math.max(8, 3.5 + lineCount * lineHeight);
+      const rowHeight = Math.max(8.5, 3.8 + lineCount * lineHeight);
 
       if (yPos + rowHeight > 275) {
         doc.addPage();
         yPos = 15;
       }
 
-      doc.setDrawColor(226, 232, 240);
-      doc.rect(10, yPos, 190, rowHeight);
+      // Discrete Zebra Striping: Even = White, Odd = Soft Police Ice Blue (#E8EEF5)
+      if (globalRowIndex % 2 === 0) {
+        doc.setFillColor(255, 255, 255); // Pure clean white
+      } else {
+        doc.setFillColor(232, 238, 245); // Soft police ice-blue/slate tint (#e8eef5)
+      }
+      doc.rect(10, yPos, 190, rowHeight, 'F');
+
+      // Outer row border and vertical division lines
+      doc.setDrawColor(180, 198, 220); // Soft Slate Border
+      doc.setLineWidth(0.3);
+      doc.rect(10, yPos, 190, rowHeight, 'S');
+
+      // Draw vertical column division lines inside row
+      [31, 57, 115, 145].forEach((xVal) => {
+        doc.line(xVal, yPos, xVal, yPos + rowHeight);
+      });
 
       // Period Badge Color
       if (isFilled) {
@@ -133,7 +214,7 @@ export function exportGeneralScalePDF(shiftsData: Record<string, Shift[]>, curre
       } else {
         doc.setFillColor(209, 250, 229); // Light green
       }
-      doc.rect(11, yPos + Math.max(1, (rowHeight - 5.5) / 2), 20, 5.5, 'F');
+      doc.rect(11, yPos + Math.max(1.5, (rowHeight - 5.5) / 2), 19, 5.5, 'F');
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.5);
@@ -143,15 +224,15 @@ export function exportGeneralScalePDF(shiftsData: Record<string, Shift[]>, curre
 
       doc.text(
         (s.periodo || (isNight ? 'Noturno' : 'Diurno')).toUpperCase(),
-        12,
-        yPos + Math.max(1, (rowHeight - 5.5) / 2) + 4
+        11.5,
+        yPos + Math.max(1.5, (rowHeight - 5.5) / 2) + 4
       );
 
       // Horario
       doc.setTextColor(15, 23, 42);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
-      doc.text(s.horario || '08:00 as 20:00', 33, yPos + 4.8);
+      doc.text(s.horario || '08:00 as 20:00', 33, yPos + 5.2);
 
       // Officer Name / Status
       if (isFilled) {
@@ -159,11 +240,19 @@ export function exportGeneralScalePDF(shiftsData: Record<string, Shift[]>, curre
         doc.setTextColor(15, 23, 42);
       } else {
         doc.setFont('helvetica', 'italic');
-        doc.setTextColor(148, 163, 184);
+        doc.setTextColor(100, 116, 139);
       }
       doc.setFontSize(8.5);
       nameLines.forEach((line, idx) => {
-        doc.text(line, 68, yPos + 4.8 + idx * lineHeight);
+        doc.text(line, 59, yPos + 5.2 + idx * lineHeight);
+      });
+
+      // Matrícula / CPF
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(30, 41, 59);
+      matriculaLines.forEach((line, idx) => {
+        doc.text(line, 117, yPos + 5.2 + idx * lineHeight);
       });
 
       // Motivo / Observação
@@ -171,13 +260,13 @@ export function exportGeneralScalePDF(shiftsData: Record<string, Shift[]>, curre
       doc.setFontSize(8);
       doc.setTextColor(71, 85, 105);
       motivoLines.forEach((line, idx) => {
-        doc.text(line, 125, yPos + 4.8 + idx * lineHeight);
+        doc.text(line, 147, yPos + 5.2 + idx * lineHeight);
       });
 
-      yPos += rowHeight + 1;
+      yPos += rowHeight;
     });
 
-    yPos += 3;
+    yPos += 2;
   });
 
   // Footer / Signature Section
@@ -294,21 +383,31 @@ export function exportUserPersonalCalendarPDF(
     return;
   }
 
-  // Table Header
-  doc.setFillColor(30, 41, 59);
-  doc.rect(10, yPos, 190, 8, 'F');
+  // Column Header Bar (Police Blue Highlight with vertical dividers)
+  doc.setFillColor(30, 58, 138); // Police Blue-900 (#1e3a8a)
+  doc.rect(10, yPos, 190, 7, 'F');
+  doc.setDrawColor(30, 58, 138);
+  doc.rect(10, yPos, 190, 7, 'S');
+
+  // Vertical dividers in header
+  doc.setDrawColor(255, 255, 255);
+  doc.setLineWidth(0.2);
+  [36, 62, 100, 140].forEach((xVal) => {
+    doc.line(xVal, yPos, xVal, yPos + 7);
+  });
+
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.text('DATA', 15, yPos + 5.5);
-  doc.text('EQUIPE', 40, yPos + 5.5);
-  doc.text('PERÍODO', 68, yPos + 5.5);
-  doc.text('HORÁRIO', 105, yPos + 5.5);
-  doc.text('MOTIVO / OBSERVAÇÃO', 145, yPos + 5.5);
+  doc.setFontSize(8.5);
+  doc.text('DATA', 13, yPos + 4.8);
+  doc.text('EQUIPE', 39, yPos + 4.8);
+  doc.text('PERÍODO', 65, yPos + 4.8);
+  doc.text('HORÁRIO', 103, yPos + 4.8);
+  doc.text('MOTIVO / OBSERVAÇÃO', 143, yPos + 4.8);
 
-  yPos += 9;
+  yPos += 7;
 
-  userShifts.forEach(({ dateStr, shift }) => {
+  userShifts.forEach(({ dateStr, shift }, rowIndex) => {
     const dateFormatted = formatDate(dateStr);
     const eq = getEquipe(dateStr);
     const isNight = shift.periodo === 'Noturno' || (shift.horario && shift.horario.startsWith('20:'));
@@ -322,46 +421,60 @@ export function exportUserPersonalCalendarPDF(
 
     const lineCount = Math.max(motivoLines.length, 1);
     const lineHeight = 3.8;
-    const rowHeight = Math.max(8, 3.5 + lineCount * lineHeight);
+    const rowHeight = Math.max(8.5, 3.5 + lineCount * lineHeight);
 
     if (yPos + rowHeight > 265) {
       doc.addPage();
       yPos = 15;
     }
 
-    doc.setDrawColor(226, 232, 240);
-    doc.rect(10, yPos, 190, rowHeight);
+    // Zebra Striping Background
+    if (rowIndex % 2 === 0) {
+      doc.setFillColor(255, 255, 255); // White
+    } else {
+      doc.setFillColor(232, 238, 245); // Soft Light Blue-Slate (#e8eef5)
+    }
+    doc.rect(10, yPos, 190, rowHeight, 'F');
+
+    doc.setDrawColor(180, 198, 220);
+    doc.setLineWidth(0.3);
+    doc.rect(10, yPos, 190, rowHeight, 'S');
+
+    // Vertical column dividers in row
+    [36, 62, 100, 140].forEach((xVal) => {
+      doc.line(xVal, yPos, xVal, yPos + rowHeight);
+    });
 
     doc.setTextColor(15, 23, 42);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
-    doc.text(dateFormatted, 15, yPos + 5);
+    doc.setFontSize(8.5);
+    doc.text(dateFormatted, 12, yPos + 5.2);
 
     doc.setFontSize(8.5);
     doc.setTextColor(71, 85, 105);
-    doc.text(`Eq. ${eq}`, 40, yPos + 5);
+    doc.text(`Eq. ${eq}`, 39, yPos + 5.2);
 
     // Period Pill
     doc.setFont('helvetica', 'bold');
     if (isNight) {
       doc.setTextColor(29, 78, 216);
-      doc.text('NOTURNO', 68, yPos + 5);
+      doc.text('NOTURNO', 65, yPos + 5.2);
     } else {
       doc.setTextColor(4, 120, 87);
-      doc.text('DIURNO', 68, yPos + 5);
+      doc.text('DIURNO', 65, yPos + 5.2);
     }
 
     doc.setTextColor(15, 23, 42);
-    doc.text(shift.horario || '08:00 as 20:00', 105, yPos + 5);
+    doc.text(shift.horario || '08:00 as 20:00', 103, yPos + 5.2);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(71, 85, 105);
     motivoLines.forEach((line, idx) => {
-      doc.text(line, 145, yPos + 5 + idx * lineHeight);
+      doc.text(line, 143, yPos + 5.2 + idx * lineHeight);
     });
 
-    yPos += rowHeight + 1;
+    yPos += rowHeight;
   });
 
   // Footer / Signature Section
@@ -394,7 +507,8 @@ export function exportSelectedOfficersPDF(
   selectedOfficerNames: string[],
   shiftsData: Record<string, Shift[]>,
   currentView: Date,
-  institutionName = '1ª Delegacia de Polícia Civil de Maracanaú'
+  institutionName = '1ª Delegacia de Polícia Civil de Maracanaú',
+  usersList: UserProfile[] = []
 ) {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -484,21 +598,31 @@ export function exportSelectedOfficersPDF(
     return;
   }
 
-  // Table Header
-  doc.setFillColor(30, 41, 59);
-  doc.rect(10, yPos, 190, 8, 'F');
+  // Column Header Bar (Police Blue Highlight with vertical dividers)
+  doc.setFillColor(30, 58, 138); // Police Blue-900 (#1e3a8a)
+  doc.rect(10, yPos, 190, 7, 'F');
+  doc.setDrawColor(30, 58, 138);
+  doc.rect(10, yPos, 190, 7, 'S');
+
+  // Vertical dividers in header
+  doc.setDrawColor(255, 255, 255);
+  doc.setLineWidth(0.2);
+  [40, 82, 122, 165].forEach((xVal) => {
+    doc.line(xVal, yPos, xVal, yPos + 7);
+  });
+
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
-  doc.text('PLANTÃO / EQ.', 13, yPos + 5.5);
-  doc.text('OIP / POLICIAL', 43, yPos + 5.5);
-  doc.text('TURNO / HORÁRIO', 85, yPos + 5.5);
-  doc.text('DATA/HORA ESCOLHA (SITE)', 125, yPos + 5.5);
-  doc.text('MOTIVO / OBS.', 168, yPos + 5.5);
+  doc.text('PLANTÃO / EQ.', 13, yPos + 4.8);
+  doc.text('OIP / POLICIAL', 43, yPos + 4.8);
+  doc.text('TURNO / HORÁRIO', 85, yPos + 4.8);
+  doc.text('DATA/HORA ESCOLHA (SITE)', 125, yPos + 4.8);
+  doc.text('MOTIVO / OBS.', 168, yPos + 4.8);
 
-  yPos += 9;
+  yPos += 7;
 
-  matchedShifts.forEach(({ dateStr, shift }) => {
+  matchedShifts.forEach(({ dateStr, shift }, rowIndex) => {
     const dateFormatted = formatDate(dateStr);
     const eq = getEquipe(dateStr);
     const isNight = shift.periodo === 'Noturno' || (shift.horario && shift.horario.startsWith('20:'));
@@ -513,15 +637,29 @@ export function exportSelectedOfficersPDF(
 
     const lineCount = Math.max(motivoLines.length, 1);
     const lineHeight = 3.6;
-    const rowHeight = Math.max(8, 3.5 + lineCount * lineHeight);
+    const rowHeight = Math.max(8.5, 3.5 + lineCount * lineHeight);
 
     if (yPos + rowHeight > 265) {
       doc.addPage();
       yPos = 15;
     }
 
-    doc.setDrawColor(226, 232, 240);
-    doc.rect(10, yPos, 190, rowHeight);
+    // Discrete Zebra Striping Background
+    if (rowIndex % 2 === 0) {
+      doc.setFillColor(255, 255, 255); // White
+    } else {
+      doc.setFillColor(232, 238, 245); // Soft Light Blue-Slate (#e8eef5)
+    }
+    doc.rect(10, yPos, 190, rowHeight, 'F');
+
+    doc.setDrawColor(180, 198, 220);
+    doc.setLineWidth(0.3);
+    doc.rect(10, yPos, 190, rowHeight, 'S');
+
+    // Vertical column dividers in row
+    [40, 82, 122, 165].forEach((xVal) => {
+      doc.line(xVal, yPos, xVal, yPos + rowHeight);
+    });
 
     // Data / Eq
     doc.setTextColor(15, 23, 42);
@@ -533,10 +671,11 @@ export function exportSelectedOfficersPDF(
     doc.text(`Eq. ${eq}`, 13, yPos + 8.2);
 
     // OIP
+    const officerDisplayName = getOfficerDisplayName(shift, usersList);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(`OIP: ${shift.name}`, 43, yPos + 5.5);
+    doc.text(`OIP: ${officerDisplayName || shift.name}`, 43, yPos + 5.5);
 
     // Turno / Horario
     doc.setFontSize(7.5);
@@ -559,7 +698,7 @@ export function exportSelectedOfficersPDF(
       doc.text(line, 168, yPos + 4.8 + idx * lineHeight);
     });
 
-    yPos += rowHeight + 1;
+    yPos += rowHeight;
   });
 
   // Footer / Signature Section
@@ -586,4 +725,5 @@ export function exportSelectedOfficersPDF(
 
   doc.save(`Escala_OIPs_Selecionados_${monthYearName.replace(/\s+/g, '_')}.pdf`);
 }
+
 

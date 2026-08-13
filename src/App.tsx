@@ -10,13 +10,20 @@ import { CalendarView } from './components/CalendarView';
 import { DayDetailsSidebar } from './components/DayDetailsSidebar';
 import { AuthModal } from './components/AuthModal';
 import { AdminModal } from './components/AdminModal';
+import { UserProfileModal } from './components/UserProfileModal';
 import { GoogleNameModal } from './components/GoogleNameModal';
 import { BlockedHoursModal } from './components/BlockedHoursModal';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { MobileBottomSheet } from './components/MobileBottomSheet';
-import { FileText, FileSpreadsheet, Calendar, Settings, LogOut, LogIn, UserPlus } from 'lucide-react';
+import { QuickActionBar } from './components/QuickActionBar';
+import { PullToRefresh } from './components/PullToRefresh';
+import { InstallAppModal } from './components/InstallAppModal';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import { triggerHaptic, triggerHapticSuccess } from './utils/haptics';
+import { FileText, FileSpreadsheet, Calendar, Settings, LogOut, LogIn, UserPlus, User, Smartphone, Download } from 'lucide-react';
 import { formatDateToISO } from './utils/dateUtils';
+import { getOfficerDisplayName } from './utils/formatters';
 import {
   connectGoogleCalendar,
   addShiftToGoogleCalendar,
@@ -49,12 +56,17 @@ export default function App() {
 
   // Mobile sheet active state
   const [mobileActiveSheet, setMobileActiveSheet] = useState<'none' | 'officers' | 'dayDetails' | 'menu'>('none');
+  const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
+
+  // PWA Hook
+  const { isStandalone, installApp, deferredPromptAvailable } = usePWAInstall();
 
   const selectedDateShifts = selectedDate ? shiftsData[selectedDate] || [] : [];
   const availableVacanciesCount = selectedDateShifts.filter((s) => !s.name || s.name.trim() === '').length;
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
   const [isAdminModalOpen, setIsAdminModalOpen] = useState<boolean>(false);
+  const [isUserProfileModalOpen, setIsUserProfileModalOpen] = useState<boolean>(false);
   const [isBlockedModalOpen, setIsBlockedModalOpen] = useState<boolean>(false);
   const [hasShownBlockedModalKey, setHasShownBlockedModalKey] = useState<string | null>(null);
 
@@ -93,7 +105,20 @@ export default function App() {
     const unsubscribe = onValue(dbShiftsRef, (snapshot) => {
       const val: EscalaData | null = snapshot.val();
       if (val && val.shifts) {
-        setShiftsData(val.shifts);
+        const normalized: Record<string, Shift[]> = {};
+        Object.keys(val.shifts).forEach((dateKey) => {
+          const item = val.shifts[dateKey];
+          if (Array.isArray(item)) {
+            normalized[dateKey] = item.filter(Boolean);
+          } else if (item && typeof item === 'object') {
+            normalized[dateKey] = Object.values(item).filter(
+              (s): s is Shift => Boolean(s && typeof s === 'object')
+            );
+          } else {
+            normalized[dateKey] = [];
+          }
+        });
+        setShiftsData(normalized);
       } else {
         setShiftsData({});
       }
@@ -253,7 +278,7 @@ export default function App() {
       return;
     }
     try {
-      exportUserPersonalCalendarPDF(currentUser.name, currentUser.email, shiftsData, currentView);
+      exportUserPersonalCalendarPDF(currentUser.fullName || currentUser.name, currentUser.email, shiftsData, currentView);
       addToast('PDF "Meu Calendário" gerado com sucesso!', 'success');
     } catch (err) {
       console.error('Error generating PDF:', err);
@@ -262,12 +287,14 @@ export default function App() {
   };
 
   // Handle Google Name Setup Modal Submission
-  const handleGoogleNameSubmit = async (formattedName: string) => {
+  const handleGoogleNameSubmit = async (formattedName: string, fullName: string, matriculaCpf?: string) => {
     if (!googleAuthUser) return;
     try {
       const profile: UserProfile = {
         uid: googleAuthUser.uid,
         name: formattedName,
+        fullName: fullName.trim() || formattedName,
+        matriculaCpf,
         email: googleAuthUser.email || '',
         role: 'officer',
         createdAt: Date.now(),
@@ -283,6 +310,58 @@ export default function App() {
     }
   };
 
+  const sanitizeShiftForFirebase = (s: Shift): Record<string, any> => {
+    return {
+      id: s.id || `shift-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      label: s.label || '',
+      name: s.name || '',
+      periodo: s.periodo || 'Diurno',
+      horario: s.horario || '',
+      motivo: s.motivo || '',
+      officerUid: s.officerUid || '',
+      claimedAt: s.claimedAt || '',
+      createdAt: s.createdAt || Date.now(),
+      createdBy: s.createdBy || '',
+    };
+  };
+
+  const sanitizeShiftsArray = (shifts: Shift[]): Record<string, any>[] => {
+    return (shifts || []).filter(Boolean).map(sanitizeShiftForFirebase);
+  };
+
+  const getShiftsArray = (snapshot: any): Shift[] => {
+    if (!snapshot || !snapshot.exists()) return [];
+    const val = snapshot.val();
+    if (!val) return [];
+    if (Array.isArray(val)) {
+      return val.filter(Boolean);
+    }
+    if (typeof val === 'object') {
+      return Object.values(val).filter((s): s is Shift => Boolean(s && typeof s === 'object'));
+    }
+    return [];
+  };
+
+  const findShiftIndex = (shifts: Shift[], shiftId: string): number => {
+    if (!shifts || shifts.length === 0) return -1;
+    let idx = shifts.findIndex((s) => s && s.id && String(s.id) === String(shiftId));
+    if (idx !== -1) return idx;
+
+    if (!isNaN(Number(shiftId)) && shifts[Number(shiftId)]) {
+      return Number(shiftId);
+    }
+
+    if (typeof shiftId === 'string' && shiftId.startsWith('shift-')) {
+      const rawIdx = Number(shiftId.replace('shift-', ''));
+      if (!isNaN(rawIdx) && shifts[rawIdx]) {
+        return rawIdx;
+      }
+    }
+
+    idx = shifts.findIndex((_, i) => `shift-${i}` === shiftId || String(i) === shiftId);
+    return idx;
+  };
+
   // Real-time Vacancy Claiming with Atomic DB check & Google Calendar Sync
   const handleClaimVacancy = async (dateStr: string, shiftId: string) => {
     if (!currentUser) {
@@ -292,9 +371,9 @@ export default function App() {
 
     try {
       const snapshot = await get(ref(db, `escala_dados/shifts/${dateStr}`));
-      let currentShifts: Shift[] = snapshot.exists() ? snapshot.val() : [];
+      let currentShifts = getShiftsArray(snapshot);
 
-      const targetIndex = currentShifts.findIndex((s) => s.id === shiftId);
+      let targetIndex = findShiftIndex(currentShifts, shiftId);
       if (targetIndex === -1) {
         addToast('Vaga não encontrada.', 'error');
         return;
@@ -302,7 +381,8 @@ export default function App() {
 
       const currentShift = currentShifts[targetIndex];
       if (currentShift.name && currentShift.name.trim() !== '') {
-        addToast(`Atenção: Esta vaga acabou de ser preenchida por ${currentShift.name}.`, 'error');
+        const occupantName = getOfficerDisplayName(currentShift, usersList) || currentShift.name;
+        addToast(`Atenção: Esta vaga acabou de ser preenchida por ${occupantName}.`, 'error');
         return;
       }
 
@@ -350,11 +430,39 @@ export default function App() {
         claimedAt: new Date().toISOString(),
       };
 
-      await set(ref(db, `escala_dados/shifts/${dateStr}`), currentShifts);
+      const cleanPayload = sanitizeShiftsArray(currentShifts);
+      await set(ref(db, `escala_dados/shifts/${dateStr}`), cleanPayload);
+      triggerHapticSuccess();
       addToast(`Vaga escolhida com sucesso por ${currentUser.name}!${gcalEventId ? ' (Sincronizado na Google Agenda)' : ''}`, 'success');
     } catch (err) {
       console.error('Error claiming vacancy:', err);
       addToast('Erro ao selecionar vaga no servidor.', 'error');
+    }
+  };
+
+  // Manual Pull-to-Refresh handler
+  const handleRefreshShifts = async () => {
+    try {
+      const snapshot = await get(dbShiftsRef);
+      const val: EscalaData | null = snapshot.val();
+      if (val && val.shifts) {
+        const normalized: Record<string, Shift[]> = {};
+        Object.keys(val.shifts).forEach((dateKey) => {
+          const item = val.shifts[dateKey];
+          if (Array.isArray(item)) {
+            normalized[dateKey] = item.filter(Boolean);
+          } else if (item && typeof item === 'object') {
+            normalized[dateKey] = Object.values(item).filter(
+              (s): s is Shift => Boolean(s && typeof s === 'object')
+            );
+          } else {
+            normalized[dateKey] = [];
+          }
+        });
+        setShiftsData(normalized);
+      }
+    } catch (err) {
+      console.error('Error refreshing shifts:', err);
     }
   };
 
@@ -364,10 +472,23 @@ export default function App() {
 
     try {
       const snapshot = await get(ref(db, `escala_dados/shifts/${dateStr}`));
-      let currentShifts: Shift[] = snapshot.exists() ? snapshot.val() : [];
+      let currentShifts = getShiftsArray(snapshot);
 
-      const targetIndex = currentShifts.findIndex((s) => s.id === shiftId);
-      if (targetIndex === -1) return;
+      let targetIndex = findShiftIndex(currentShifts, shiftId);
+      if (targetIndex === -1) {
+        targetIndex = currentShifts.findIndex(
+          (s) =>
+            (s.officerUid && s.officerUid === currentUser.uid) ||
+            (s.name && s.name.trim().toLowerCase() === currentUser.name.trim().toLowerCase())
+        );
+      }
+
+      if (targetIndex === -1) {
+        addToast('Vaga não encontrada.', 'error');
+        return;
+      }
+
+      const previousOfficer = currentShifts[targetIndex];
 
       currentShifts[targetIndex] = {
         ...currentShifts[targetIndex],
@@ -376,7 +497,21 @@ export default function App() {
         claimedAt: '',
       };
 
-      await set(ref(db, `escala_dados/shifts/${dateStr}`), currentShifts);
+      const cleanPayload = sanitizeShiftsArray(currentShifts);
+      await set(ref(db, `escala_dados/shifts/${dateStr}`), cleanPayload);
+      triggerHaptic(20);
+
+      if (isCalendarConnected && previousOfficer) {
+        try {
+          const eventId = (previousOfficer as any).gcalEventId || previousOfficer.id;
+          if (eventId) {
+            await removeShiftFromGoogleCalendar(eventId);
+          }
+        } catch (calErr) {
+          console.warn('Google Calendar remove notice:', calErr);
+        }
+      }
+
       addToast('Você desistiu da vaga.', 'info');
     } catch (err) {
       console.error('Error forfeiting vacancy:', err);
@@ -385,17 +520,66 @@ export default function App() {
   };
 
   // Admin: Unlink Officer / Free up Vacancy
-  const handleUnlinkOfficer = async (dateStr: string, shiftId: string) => {
-    if (currentUser?.role !== 'admin') return;
+  const handleUnlinkOfficer = async (
+    dateStr: string,
+    shiftId: string,
+    officerTarget?: { name?: string; officerUid?: string }
+  ) => {
+    if (currentUser?.role !== 'admin') {
+      addToast('Apenas administradores podem desvincular OIP.', 'error');
+      return;
+    }
 
     try {
       const snapshot = await get(ref(db, `escala_dados/shifts/${dateStr}`));
-      let currentShifts: Shift[] = snapshot.exists() ? snapshot.val() : [];
+      let currentShifts = getShiftsArray(snapshot);
 
-      const targetIndex = currentShifts.findIndex((s) => s.id === shiftId);
-      if (targetIndex === -1) return;
+      if (!currentShifts || currentShifts.length === 0) {
+        addToast('Nenhuma vaga cadastrada para este dia.', 'error');
+        return;
+      }
 
-      const previousOfficerName = currentShifts[targetIndex].name;
+      let targetIndex = -1;
+
+      // 1. First check if shiftId matches a valid shift card
+      if (shiftId) {
+        targetIndex = findShiftIndex(currentShifts, shiftId);
+      }
+
+      // Check if targetIndex points to a filled shift
+      const isTargetFilled =
+        targetIndex !== -1 &&
+        Boolean(currentShifts[targetIndex]?.name && currentShifts[targetIndex]?.name.trim() !== '');
+
+      // 2. If shiftId match was not filled or not found, search by officerTarget details
+      if (!isTargetFilled && officerTarget) {
+        const { officerUid, name } = officerTarget;
+        const targetNameClean = name ? name.trim().toLowerCase() : '';
+
+        targetIndex = currentShifts.findIndex((s) => {
+          if (!s || !s.name || s.name.trim() === '') return false;
+          if (officerUid && s.officerUid === officerUid) return true;
+          if (targetNameClean && s.name.trim().toLowerCase() === targetNameClean) return true;
+          if (targetNameClean && usersList.length > 0) {
+            const sDispName = getOfficerDisplayName(s, usersList).toLowerCase();
+            if (sDispName === targetNameClean) return true;
+          }
+          return false;
+        });
+      }
+
+      // 3. Fallback: search for any shift that is filled on that day
+      if (targetIndex === -1) {
+        targetIndex = currentShifts.findIndex((s) => Boolean(s && s.name && s.name.trim() !== ''));
+      }
+
+      if (targetIndex === -1 || !currentShifts[targetIndex]) {
+        addToast('Nenhum OIP vinculado a esta vaga.', 'error');
+        return;
+      }
+
+      const previousOfficer = currentShifts[targetIndex];
+      const previousOfficerName = previousOfficer.name;
 
       currentShifts[targetIndex] = {
         ...currentShifts[targetIndex],
@@ -404,16 +588,81 @@ export default function App() {
         claimedAt: '',
       };
 
-      await set(ref(db, `escala_dados/shifts/${dateStr}`), currentShifts);
+      const cleanPayload = sanitizeShiftsArray(currentShifts);
+      await set(ref(db, `escala_dados/shifts/${dateStr}`), cleanPayload);
+
+      if (isCalendarConnected && previousOfficer) {
+        try {
+          const eventId = (previousOfficer as any).gcalEventId || previousOfficer.id;
+          if (eventId) {
+            await removeShiftFromGoogleCalendar(eventId);
+          }
+        } catch (calErr) {
+          console.warn('Google Calendar remove notice:', calErr);
+        }
+      }
+
+      const displayName = getOfficerDisplayName(previousOfficer, usersList) || previousOfficerName || 'OIP';
+
       addToast(
-        previousOfficerName
-          ? `OIP (${previousOfficerName}) desvinculado(a) com sucesso! Vaga liberada.`
-          : 'Vaga liberada com sucesso.',
+        `OIP (${displayName}) desvinculado(a) com sucesso! Vaga liberada.`,
         'success'
       );
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error unlinking officer from vacancy:', err);
-      addToast('Erro ao desvincular OIP da vaga.', 'error');
+      addToast('Erro ao desvincular OIP da vaga: ' + (err?.message || ''), 'error');
+    }
+  };
+
+  // Admin: Assign Officer (Indicar OIP) to a specific shift vacancy
+  const handleAssignOfficerToVacancy = async (
+    dateStr: string,
+    shiftId: string,
+    officer: { name: string; officerUid?: string }
+  ) => {
+    if (currentUser?.role !== 'admin') {
+      addToast('Apenas administradores podem indicar OIP para vagas.', 'error');
+      return;
+    }
+
+    try {
+      const snapshot = await get(ref(db, `escala_dados/shifts/${dateStr}`));
+      let currentShifts = getShiftsArray(snapshot);
+
+      let targetIndex = findShiftIndex(currentShifts, shiftId);
+      if (targetIndex === -1) {
+        targetIndex = currentShifts.findIndex((s) => !s.name || s.name.trim() === '');
+      }
+
+      if (targetIndex === -1) {
+        addToast('Vaga não encontrada.', 'error');
+        return;
+      }
+
+      const currentShift = currentShifts[targetIndex];
+
+      let shortName = officer.name.trim();
+      if (officer.officerUid) {
+        const found = usersList.find((u) => u.uid === officer.officerUid);
+        if (found && found.name) {
+          shortName = found.name.trim();
+        }
+      }
+
+      currentShifts[targetIndex] = {
+        ...currentShift,
+        name: shortName,
+        officerUid: officer.officerUid || '',
+        claimedAt: new Date().toISOString(),
+      };
+
+      const cleanPayload = sanitizeShiftsArray(currentShifts);
+      await set(ref(db, `escala_dados/shifts/${dateStr}`), cleanPayload);
+      const dateFormatted = dateStr.split('-').reverse().join('/');
+      addToast(`Vaga do dia ${dateFormatted} preenchida com sucesso para o OIP (${shortName})!`, 'success');
+    } catch (err) {
+      console.error('Error assigning officer to vacancy:', err);
+      addToast('Erro ao indicar OIP para a vaga.', 'error');
     }
   };
 
@@ -454,7 +703,7 @@ export default function App() {
       return;
     }
     try {
-      exportSelectedOfficersPDF(selectedOfficers, shiftsData, currentView);
+      exportSelectedOfficersPDF(selectedOfficers, shiftsData, currentView, undefined, usersList);
       addToast(`PDF da escala para ${selectedOfficers.length} OIP(s) gerado com sucesso!`, 'success');
     } catch (err) {
       console.error('Error exporting selected officers PDF:', err);
@@ -469,7 +718,7 @@ export default function App() {
     try {
       const labelTexto = `${periodo} ${horario}`;
       const snapshot = await get(ref(db, `escala_dados/shifts/${selectedDate}`));
-      let currentShifts: Shift[] = snapshot.exists() ? snapshot.val() : [];
+      let currentShifts = getShiftsArray(snapshot);
 
       const newShift: Shift = {
         id: `shift-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
@@ -483,7 +732,8 @@ export default function App() {
       };
 
       currentShifts.push(newShift);
-      await set(ref(db, `escala_dados/shifts/${selectedDate}`), currentShifts);
+      const cleanPayload = sanitizeShiftsArray(currentShifts);
+      await set(ref(db, `escala_dados/shifts/${selectedDate}`), cleanPayload);
       addToast('Vaga criada com sucesso!', 'success');
     } catch (err) {
       console.error('Error adding shift:', err);
@@ -497,11 +747,12 @@ export default function App() {
 
     try {
       const snapshot = await get(ref(db, `escala_dados/shifts/${dateStr}`));
-      let currentShifts: Shift[] = snapshot.exists() ? snapshot.val() : [];
+      let currentShifts = getShiftsArray(snapshot);
 
       if (currentShifts[idx]) {
         currentShifts.splice(idx, 1);
-        await set(ref(db, `escala_dados/shifts/${dateStr}`), currentShifts);
+        const cleanPayload = sanitizeShiftsArray(currentShifts);
+        await set(ref(db, `escala_dados/shifts/${dateStr}`), cleanPayload);
         addToast('Vaga excluída com sucesso.', 'info');
       }
     } catch (err) {
@@ -516,7 +767,7 @@ export default function App() {
 
     try {
       const snapshot = await get(ref(db, `escala_dados/shifts/${dateStr}`));
-      let currentShifts: Shift[] = snapshot.exists() ? snapshot.val() : [];
+      let currentShifts = getShiftsArray(snapshot);
 
       if (currentShifts[idx]) {
         const existing = currentShifts[idx];
@@ -538,7 +789,8 @@ export default function App() {
           ...updatedData,
           claimedAt,
         };
-        await set(ref(db, `escala_dados/shifts/${dateStr}`), currentShifts);
+        const cleanPayload = sanitizeShiftsArray(currentShifts);
+        await set(ref(db, `escala_dados/shifts/${dateStr}`), cleanPayload);
         addToast('Vaga atualizada com sucesso!', 'success');
       }
     } catch (err) {
@@ -580,11 +832,12 @@ export default function App() {
   };
 
   return (
-    <div className="bg-slate-950 min-h-screen text-slate-200 p-3 sm:p-6 md:p-8 font-sans selection:bg-indigo-500 selection:text-white relative">
-      {/* Site-wide oscillating red border overlay when blocked */}
-      {isUserBlocked && (
-        <div className="blocked-hours-border" title="Bloqueado: Limite de horas de vagas atingido" />
-      )}
+    <PullToRefresh onRefresh={handleRefreshShifts}>
+      <div className="bg-slate-950 min-h-screen text-slate-200 p-2 sm:p-6 md:p-8 font-sans selection:bg-indigo-500 selection:text-white relative">
+        {/* Site-wide oscillating red border overlay when blocked */}
+        {isUserBlocked && (
+          <div className="blocked-hours-border" title="Bloqueado: Limite de horas de vagas atingido" />
+        )}
 
       {/* Toast Notifications */}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
@@ -596,22 +849,25 @@ export default function App() {
         onOpenLogin={handleOpenLogin}
         onOpenRegister={handleOpenRegister}
         onOpenAdminModal={() => setIsAdminModalOpen(true)}
+        onOpenUserProfile={() => setIsUserProfileModalOpen(true)}
         onLogout={handleLogout}
         onConnectGoogleCalendar={handleConnectGoogleCalendar}
         isCalendarConnected={isCalendarConnected}
         onDownloadUserCalendarPDF={handleDownloadUserCalendarPDF}
-        onExportGeneralPDF={() => exportGeneralScalePDF(shiftsData, currentView)}
+        onExportGeneralPDF={() => exportGeneralScalePDF(shiftsData, currentView, undefined, usersList)}
         onExportExcel={() => exportMonthToCSV(shiftsData, currentView)}
         onUpdateLogo={handleUpdateLogo}
+        onOpenInstallModal={() => setIsInstallModalOpen(true)}
+        isStandalonePWA={isStandalone}
       />
 
       {/* Visible Color Legend Bar */}
       <ColorLegend />
 
       {/* Main Responsive Grid Layout */}
-      <main className="max-w-7xl mx-auto flex flex-col md:flex-row gap-5 items-stretch pb-20 md:pb-0">
+      <main className="max-w-7xl mx-auto flex flex-col md:flex-row gap-5 items-start pb-20 md:pb-12">
         {/* Left Sidebar - Officers with Selected Shifts List (Desktop view) */}
-        <div className="hidden md:block shrink-0">
+        <div className="hidden md:block shrink-0 w-64 md:sticky md:top-20">
           <OfficerSidebar
             shiftsData={shiftsData}
             usersList={usersList}
@@ -626,29 +882,35 @@ export default function App() {
         </div>
 
         {/* Center Section - Interactive Calendar Grid */}
-        <CalendarView
-          currentView={currentView}
-          onChangeMonth={handleChangeMonth}
-          onSetToday={handleSetToday}
-          selectedDate={selectedDate}
-          onSelectDate={(d) => {
-            setSelectedDate(d);
-            setMobileActiveSheet('dayDetails');
-          }}
-          shiftsData={shiftsData}
-          selectedOfficers={selectedOfficers}
-        />
+        <div className="flex-1 min-w-0">
+          <CalendarView
+            currentView={currentView}
+            onChangeMonth={handleChangeMonth}
+            onSetToday={handleSetToday}
+            selectedDate={selectedDate}
+            onSelectDate={(d) => {
+              setSelectedDate(d);
+              if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                setMobileActiveSheet('dayDetails');
+              }
+            }}
+            shiftsData={shiftsData}
+            selectedOfficers={selectedOfficers}
+          />
+        </div>
 
         {/* Right Sidebar - Day Shift Vacancies (Desktop view) */}
-        <div className="hidden md:block shrink-0">
+        <div className="hidden md:block shrink-0 w-80 md:sticky md:top-20">
           <DayDetailsSidebar
             selectedDate={selectedDate}
             shifts={selectedDate ? shiftsData[selectedDate] || [] : []}
             shiftsData={shiftsData}
             currentUser={currentUser}
+            usersList={usersList}
             onClaimVacancy={handleClaimVacancy}
             onForfeitVacancy={handleForfeitVacancy}
             onUnlinkOfficer={handleUnlinkOfficer}
+            onAssignOfficerToVacancy={handleAssignOfficerToVacancy}
             onAddShift={addShift}
             onDeleteShift={deleteShift}
             onEditShift={editShift}
@@ -656,6 +918,25 @@ export default function App() {
           />
         </div>
       </main>
+
+      {/* Quick Floating Action Bar for Mobile */}
+      <QuickActionBar
+        currentUser={currentUser}
+        shiftsData={shiftsData}
+        currentView={currentView}
+        onSelectDate={(d) => {
+          setSelectedDate(d);
+          if (typeof window !== 'undefined' && window.innerWidth < 768) {
+            setMobileActiveSheet('dayDetails');
+          }
+        }}
+        onOpenDayDetails={() => setMobileActiveSheet('dayDetails')}
+        onOpenAuth={handleOpenLogin}
+        onHighlightUserShifts={(userName) => {
+          setSelectedOfficers([userName]);
+        }}
+        addToast={addToast}
+      />
 
       {/* Sticky Mobile Bottom Navigation */}
       <MobileBottomNav
@@ -699,9 +980,11 @@ export default function App() {
           shifts={selectedDate ? shiftsData[selectedDate] || [] : []}
           shiftsData={shiftsData}
           currentUser={currentUser}
+          usersList={usersList}
           onClaimVacancy={handleClaimVacancy}
           onForfeitVacancy={handleForfeitVacancy}
           onUnlinkOfficer={handleUnlinkOfficer}
+          onAssignOfficerToVacancy={handleAssignOfficerToVacancy}
           onAddShift={addShift}
           onDeleteShift={deleteShift}
           onEditShift={editShift}
@@ -717,6 +1000,26 @@ export default function App() {
         subtitle={currentUser ? `Logado como: ${currentUser.name}` : 'Acesse sua conta para escolher vagas'}
       >
         <div className="space-y-3 pt-1">
+          {/* Prominent Install App Mobile Button */}
+          {!isStandalone && (
+            <button
+              onClick={() => {
+                triggerHapticSuccess();
+                setIsInstallModalOpen(true);
+                setMobileActiveSheet('none');
+              }}
+              className="w-full p-3.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 rounded-2xl flex items-center justify-between font-black text-sm shadow-xl shadow-amber-500/20 border border-amber-300/40 active:scale-95 transition"
+            >
+              <div className="flex items-center gap-3">
+                <Smartphone className="w-5 h-5 text-slate-950" />
+                <span>Instalar Aplicativo no Celular</span>
+              </div>
+              <span className="text-[11px] bg-slate-950 text-amber-300 font-extrabold px-2 py-0.5 rounded-full border border-amber-400/30">
+                APP
+              </span>
+            </button>
+          )}
+
           {/* Export PDF Geral */}
           <button
             onClick={() => {
@@ -802,16 +1105,31 @@ export default function App() {
 
           {/* Auth Controls */}
           {currentUser ? (
-            <button
-              onClick={() => {
-                handleLogout();
-                setMobileActiveSheet('none');
-              }}
-              className="w-full p-3.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 rounded-2xl flex items-center justify-center gap-2 font-bold text-sm active:scale-95 transition mt-4"
-            >
-              <LogOut className="w-5 h-5" />
-              <span>Sair da Conta ({currentUser.name})</span>
-            </button>
+            <div className="space-y-2 mt-4">
+              <button
+                onClick={() => {
+                  setIsUserProfileModalOpen(true);
+                  setMobileActiveSheet('none');
+                }}
+                className="w-full p-3.5 bg-indigo-950/60 hover:bg-indigo-900/80 text-amber-300 border border-indigo-700/50 rounded-2xl flex items-center justify-between font-bold text-sm active:scale-95 transition"
+              >
+                <div className="flex items-center gap-2">
+                  <User className="w-5 h-5 text-indigo-400" />
+                  <span>Editar Meu Nome Completo</span>
+                </div>
+              </button>
+
+              <button
+                onClick={() => {
+                  handleLogout();
+                  setMobileActiveSheet('none');
+                }}
+                className="w-full p-3.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 rounded-2xl flex items-center justify-center gap-2 font-bold text-sm active:scale-95 transition"
+              >
+                <LogOut className="w-5 h-5" />
+                <span>Sair da Conta ({currentUser.name})</span>
+              </button>
+            </div>
           ) : (
             <div className="grid grid-cols-2 gap-3 pt-2">
               <button
@@ -877,6 +1195,24 @@ export default function App() {
         hasStar={Boolean(currentUser?.unrestrictedAccess)}
         userName={currentUser?.name || 'Policial'}
       />
+
+      {/* User Profile Modal for updating Full Name */}
+      <UserProfileModal
+        isOpen={isUserProfileModalOpen}
+        onClose={() => setIsUserProfileModalOpen(false)}
+        currentUser={currentUser}
+        onShowToast={addToast}
+      />
+
+      {/* PWA Install Instructions Modal */}
+      <InstallAppModal
+        isOpen={isInstallModalOpen}
+        onClose={() => setIsInstallModalOpen(false)}
+        deferredPromptAvailable={deferredPromptAvailable}
+        onInstallNative={installApp}
+        institutionLogo={institutionLogo}
+      />
     </div>
+    </PullToRefresh>
   );
 }

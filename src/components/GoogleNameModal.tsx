@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { User, Check, ShieldAlert } from 'lucide-react';
+import { User, Check, ShieldAlert, CreditCard } from 'lucide-react';
+import { formatMatriculaCpf } from '../utils/formatters';
 
 interface GoogleNameModalProps {
   isOpen: boolean;
   defaultName?: string;
-  onSubmit: (formattedName: string) => void;
+  onSubmit: (formattedName: string, fullName: string, matriculaCpf?: string) => void;
 }
 
 export const GoogleNameModal: React.FC<GoogleNameModalProps> = ({
@@ -13,6 +14,8 @@ export const GoogleNameModal: React.FC<GoogleNameModalProps> = ({
   onSubmit,
 }) => {
   const [name, setName] = useState(defaultName);
+  const [fullName, setFullName] = useState(defaultName);
+  const [matriculaCpf, setMatriculaCpf] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
   if (!isOpen) return null;
@@ -29,7 +32,9 @@ export const GoogleNameModal: React.FC<GoogleNameModalProps> = ({
     const cleanWord = raw.split(' ')[0]; // Take first name if multiple given
     const formatted = cleanWord.charAt(0).toUpperCase() + cleanWord.slice(1).toLowerCase();
 
-    onSubmit(formatted);
+    const cleanFullName = fullName.trim() || raw;
+
+    onSubmit(formatted, cleanFullName, matriculaCpf.trim() || undefined);
   };
 
   return (
@@ -65,6 +70,36 @@ export const GoogleNameModal: React.FC<GoogleNameModalProps> = ({
               onChange={(e) => setName(e.target.value)}
               className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white placeholder-slate-600 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition"
             />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-400 mb-1">
+              Nome Completo
+            </label>
+            <input
+              type="text"
+              required
+              placeholder="Ex: Maria da Silva de Oliveira"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white placeholder-slate-600 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-400 mb-1">
+              Matrícula ou CPF <span className="text-slate-500 font-normal">(Opcional)</span>
+            </label>
+            <div className="relative">
+              <CreditCard className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+              <input
+                type="text"
+                placeholder="Matrícula (XXX.XXX-X-X) ou CPF (XXX.XXX.XXX-XX)"
+                value={matriculaCpf}
+                onChange={(e) => setMatriculaCpf(formatMatriculaCpf(e.target.value))}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder-slate-600 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition"
+              />
+            </div>
           </div>
 
           <button
